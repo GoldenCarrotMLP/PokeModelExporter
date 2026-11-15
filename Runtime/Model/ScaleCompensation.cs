@@ -64,7 +64,7 @@ namespace PokeModelExporter.Model
                     // Every frame the parent's scale or a child's offset is keyed over, so the product and the
                     // inverse are right at each frame, not only at the parent's keys.
                     var frames = Frames(scale, anim);
-                    var helperTrack = new BoneTrackData { Bone = helper.Name, Scale = new Keys<Vector3> { Times = frames, Values = frames.Select(f => Inverse(Sample(scale, f))).ToArray() } };
+                    var helperTrack = new BoneTrackData { Bone = helper.Name, Scale = new Keys<Vector3> { Times = frames, Values = HelperScales(frames.Select(f => Sample(scale, f)).ToArray()) } };
                     anim.Tracks.Add(helperTrack);
                     byBone[helper.Name] = helperTrack;
                     foreach (int c in children)
@@ -90,12 +90,46 @@ namespace PokeModelExporter.Model
             return added;
         }
 
+        // The helper's scale per key: 1/S, except where the parent's scale is 0 beside a key where it isn't (a part
+        // popping in or out; Frames can't split that span into steps): from S = 0 (helper 1e6) to S = 1 the product
+        // halfway would be 0.5 x 500000. There the helper takes the inverse of the bigger neighbour: at the key the
+        // product is still 0 (the part hidden, as before), and between them it grows smoothly to 1.
+
+        static Vector3[] HelperScales(Vector3[] s)
+        {
+            var result = new Vector3[s.Length];
+            for (int k = 0; k < s.Length; k++)
+            {
+                float Component(int c)
+                {
+                    float v = Get(s[k], c), near = 0;
+                    if (k > 0) near = Math.Max(near, Math.Abs(Get(s[k - 1], c)));
+                    if (k + 1 < s.Length) near = Math.Max(near, Math.Abs(Get(s[k + 1], c)));
+                    if (Math.Abs(v) < Tiny && near >= Tiny) return Math.Sign(v == 0 ? 1 : v) / near;
+                    return Safe(v);
+                }
+                result[k] = new Vector3(Component(0), Component(1), Component(2));
+            }
+            return result;
+        }
+
+        static float Get(Vector3 v, int c) => c == 0 ? v.X : c == 1 ? v.Y : v.Z;
+
         static bool IsOne(Vector3 v) => Math.Abs(v.X - 1) < Epsilon && Math.Abs(v.Y - 1) < Epsilon && Math.Abs(v.Z - 1) < Epsilon;
 
         static Vector3 Inverse(Vector3 s) => new Vector3(Safe(s.X), Safe(s.Y), Safe(s.Z));
         static float Safe(float x) => Math.Abs(x) < 1e-6f ? 1e6f * Math.Sign(x == 0 ? 1 : x) : 1 / x;
 
-        // The parent's key times plus every whole frame between its first and last key when it changes.
+        // The parent's key times plus every whole frame between its first and last key when it changes, and where its
+        // scale changes sharply between two of those (a part folding away: Staraptor's wing chain from 0.5 to 0.051 in a
+        // frame) more keys between them, spaced so the scale changes by at most StepRatio from one to the next. A player
+        // interpolates the parent's scale and the helper's inverse each on its own: between keys a and b their product is
+        // 1 + (a - b)^2 u(1 - u) / ab, which for 0.5 -> 0.051 was 3 halfway, multiplied down the chain's five joints to
+        // ~200 (owner 2026-11-15: "the size of the wings grows exponentially and covers the whole map" for a frame). With
+        // a ratio of 1.1 a step it stays within 0.25% a joint.
+        const float StepRatio = 1.1f, Tiny = 1e-4f;
+        const int MaxSteps = 48;
+
         static float[] Frames(Keys<Vector3> scale, AnimationData anim)
         {
             var times = new SortedSet<float>(scale.Times);
@@ -104,6 +138,30 @@ namespace PokeModelExporter.Model
             {
                 float first = scale.Times[0], last = Math.Max(scale.Times[scale.Times.Length - 1], anim.FrameCount - 1);
                 for (float f = (float)Math.Ceiling(first); f <= last; f++) times.Add(f);
+                var list = times.ToArray();
+                for (int i = 0; i + 1 < list.Length; i++)
+                {
+                    float t0 = list[i], t1 = list[i + 1];
+                    // (within one of the parent's own key spans its scale is linear in time: split there only)
+                    var a = Sample(scale, t0); var b = Sample(scale, t1);
+                    int worst = -1; double ratio = StepRatio;
+                    for (int c = 0; c < 3; c++)
+                    {
+                        double x = Math.Abs(Get(a, c)), y = Math.Abs(Get(b, c));
+                        if (Math.Min(x, y) < Tiny || Math.Sign(Get(a, c)) != Math.Sign(Get(b, c))) continue; // (a pop to 0: HelperScales)
+                        double r = Math.Max(x, y) / Math.Min(x, y);
+                        if (r > ratio) { ratio = r; worst = c; }
+                    }
+                    if (worst < 0) continue;
+                    int n = Math.Min(MaxSteps, (int)Math.Ceiling(Math.Log(ratio) / Math.Log(StepRatio)));
+                    float va = Get(a, worst), vb = Get(b, worst);
+                    for (int k = 1; k < n; k++)
+                    {
+                        // geometric steps of the scale, at the times the linear key span reaches them
+                        float v = (float)(va * Math.Pow(vb / va, k / (double)n));
+                        times.Add(t0 + (t1 - t0) * (v - va) / (vb - va));
+                    }
+                }
             }
             return times.ToArray();
         }
