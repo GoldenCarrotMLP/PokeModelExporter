@@ -315,6 +315,10 @@ namespace PokeModelExporter.Scarlet
                 // after another, a quarter of the (white) base showed through as a pale seam along every boundary.
                 var mix = Vector3.Zero;
                 float total = 0;
+                // Glow of layers painted black: light, not paint (Glimmet's and Glimmora's eyes, black with a yellow glow of
+                // 9): theirs comes from the base map (white there), where the others' is multiplied by the painted colour
+                // below (black would put it out: their eyes were black).
+                var lit = Vector3.Zero;
                 for (int i = 0; i < 4; i++)
                 {
                     float weight = Math.Min(1f, (i == 0 ? weights.X : i == 1 ? weights.Y : i == 2 ? weights.Z : weights.W) * scales[i]);
@@ -323,6 +327,7 @@ namespace PokeModelExporter.Scarlet
                     {
                         mix += new Vector3(layer.X, layer.Y, layer.Z) * weight;
                         total += weight;
+                        if (Math.Max(layer.X, Math.Max(layer.Y, layer.Z)) < 0.02f) { lit += glow[i] * weight; continue; }
                     }
                     e += glow[i] * weight;
                 }
@@ -348,8 +353,9 @@ namespace PokeModelExporter.Scarlet
                 if (linear) mapped = ToSrgb(mapped);
                 c = new Vector4(mapped, c.W);
                 color[p] = ToByte(c.X); color[p + 1] = ToByte(c.Y); color[p + 2] = ToByte(c.Z); color[p + 3] = ToByte(c.W);
-                emission[p] = ToByte(e.X * c.X); emission[p + 1] = ToByte(e.Y * c.Y); emission[p + 2] = ToByte(e.Z * c.Z); emission[p + 3] = 255;
-                if (e != Vector3.Zero) anyEmission = true;
+                var bl = linear ? ToSrgb(new Vector3(b.X, b.Y, b.Z)) : new Vector3(b.X, b.Y, b.Z);
+                emission[p] = ToByte(e.X * c.X + lit.X * bl.X); emission[p + 1] = ToByte(e.Y * c.Y + lit.Y * bl.Y); emission[p + 2] = ToByte(e.Z * c.Z + lit.Z * bl.Z); emission[p + 3] = 255;
+                if (e != Vector3.Zero || lit != Vector3.Zero) anyEmission = true;
             }
             return (color, anyEmission ? emission : null);
         }

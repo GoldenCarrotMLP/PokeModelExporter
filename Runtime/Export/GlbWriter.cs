@@ -491,7 +491,10 @@ namespace PokeModelExporter.Export
             {
                 BaseColorTexture = bc,
                 NormalTexture = nm,
-                AlphaBlend = m.AlphaType != null && m.AlphaType.IndexOf("Transparent", StringComparison.OrdinalIgnoreCase) >= 0,
+                // (the game's Transparent shader too: shells over eyes and bodies, Lurantis's eye highlight and cover, Glimmet's
+                // crystal; its alpha types are Blend / BlendPreMultiAlpha / Add, never "Transparent", so 58 such materials on
+                // 48 species were drawn solid, white lids over Lurantis's eyes, a grey dome over Glimmet's face)
+                AlphaBlend = m.AlphaType != null && m.AlphaType.IndexOf("Transparent", StringComparison.OrdinalIgnoreCase) >= 0 || m.Shader == "Transparent",
                 DoubleSided = m.Shader == "Unlit",
             };
         }
