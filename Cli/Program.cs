@@ -1497,7 +1497,10 @@ switch (rest[0])
         // name. PokeSim plays only its glints (kira_body, dust_cross, dust_cross_2), not the crown (owner 2026-10-17 / 2026-11-04);
         // and the set's prism ring on the floor round its feet (ej_prismNN, at its origin locator).
         var TeraCrowns = Enumerable.Range(0, 18).Select(n => n.ToString("D2")).Append("99")
-            .SelectMany(n => new[] { $"effect/battle_ej/ej_{n}/ej_crown{n}.ptcl", $"effect/battle_ej/ej_{n}/ej_prism{n}.ptcl" }).ToArray();
+            .SelectMany(n => new[] { $"effect/battle_ej/ej_{n}/ej_crown{n}.ptcl", $"effect/battle_ej/ej_{n}/ej_prism{n}.ptcl",
+                // The Tera hit sparkle (ej_hitpartsNN): the moves' TAKARA_EFF objects (PokeGem=AtkGem, PokeGemType=<type>) emit
+                // it on the target's eff_front01 at the hit, but no scene names it (the game's code picks it by the Tera type).
+                $"effect/battle_ej/ej_hitparts/ej_hitparts{n}.ptcl" }).ToArray();
         var teraTimeline = "demo/ej/ej_transform01/ej_transform01.trtml";
         bool wantTera = only.Count == 0 || only.Contains(Tera);
         if (wantTera) byMove[Tera] = new List<string> { teraTimeline };
