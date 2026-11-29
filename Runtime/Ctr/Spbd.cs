@@ -76,6 +76,53 @@ namespace PokeModelExporter.Ctr
             return Encoding.ASCII.GetString(_d, at, (z < 0 ? _d.Length : z) - at);
         }
 
+        // A MATC block (PICA register writes, the last value per register) at this offset into the MATC table, or null.
+        Dictionary<int, uint> Matc(int offset)
+        {
+            int matc = _matc + offset;
+            if (offset < 0 || matc + 12 >= _d.Length || _d[matc] != 'M' || _d[matc + 1] != 'A' || _d[matc + 2] != 'T' || _d[matc + 3] != 'C') return null;
+            int count = I(matc + 4);
+            var words = new uint[count * 2];
+            for (int k = 0; k < words.Length && matc + 12 + 4 * k + 4 <= _d.Length; k++) words[k] = BitConverter.ToUInt32(_d, matc + 12 + 4 * k);
+            return Pica.Last(words);
+        }
+
+        // A texture description (0x7C bytes: u16 width, height, ... format code 0x6C, size 0x70, offset in the texture block
+        // 0x74), decoded once per resource; null when empty or unreadable.
+        Texture TextureAt(int t, Dictionary<int, uint> regs, int slot, string prefix)
+        {
+            int w = BitConverter.ToUInt16(_d, t), h = BitConverter.ToUInt16(_d, t + 2);
+            if (w == 0 || h == 0) return null;
+            int code = I(t + 0x6C), off = I(t + 0x74);
+            // the MATC's own format register for the unit wins (0x08E unit 0, 0x096 unit 1)
+            int format = regs != null && regs.TryGetValue(slot == 0 ? 0x08E : 0x096, out var fr) ? PicaFromRegister((int)fr & 0xF) : -1;
+            if (format < 0 && !Formats.TryGetValue(code, out format)) return null;
+            string name = $"{prefix}_t{off:X}";
+            if (Textures.TryGetValue(name, out var tex)) return tex;
+            tex = new Texture { Width = w, Height = h, Format = format, Name = name };
+            try { tex.Rgba = PicaTexture.Decode(_d, _texBlock + off, w, h, format); }
+            catch (IndexOutOfRangeException) { return null; }
+            // single channel formats: intensity and alpha alike (a particle mask)
+            if (format == PicaTexture.L8 || format == PicaTexture.A8 || format == PicaTexture.L4 || format == PicaTexture.A4)
+                for (int p = 0; p < w * h; p++)
+                {
+                    byte v = format == PicaTexture.A8 || format == PicaTexture.A4 ? tex.Rgba[4 * p + 3] : tex.Rgba[4 * p];
+                    tex.Rgba[4 * p] = tex.Rgba[4 * p + 1] = tex.Rgba[4 * p + 2] = tex.Rgba[4 * p + 3] = v;
+                }
+            // PICA rows run bottom-up: flipped so the image's top is the texture's top (the Normal type's
+            // mark pointed down before)
+            int stride = w * 4;
+            var row = new byte[stride];
+            for (int y = 0; y < h / 2; y++)
+            {
+                Buffer.BlockCopy(tex.Rgba, y * stride, row, 0, stride);
+                Buffer.BlockCopy(tex.Rgba, (h - 1 - y) * stride, tex.Rgba, y * stride, stride);
+                Buffer.BlockCopy(row, 0, tex.Rgba, (h - 1 - y) * stride, stride);
+            }
+            Textures[name] = tex;
+            return tex;
+        }
+
         static int I(byte[] d, int o) => BitConverter.ToInt32(d, o);
         int I(int o) => BitConverter.ToInt32(_d, o);
         float F(int o) => BitConverter.ToSingle(_d, o);
@@ -93,55 +140,23 @@ namespace PokeModelExporter.Ctr
             var e = new Emitter { Type = I(o), Flags = I(o + 4), Name = Str(I(o + 0x38)) };
             var j = e.Json;
             j["name"] = e.Name;
+            // 0x08: the emitter's random seed (nw::eft's): 0 and 0xFFFFFFFF on most, a fixed value on some (Snuggle Forever's heart
+            // and heart_Copy1 share 0x10BF17CB: the game draws one heart where the two emit, ours two apart) [data + footage, wave 19]:
+            // emitters with the same fixed seed draw the same randoms (FxParticles, SwshResearch.UsumSharedSeed).
+            uint seed = (uint)I(o + 8);
+            if (seed != 0 && seed != 0xFFFFFFFF) j["randomSeed"] = (double)seed;
 
             // ---- Render state: the emitter's MATC (an offset into the MATC table at 0x158) ----
-            int matc = _matc + I(o + 0x158);
-            Dictionary<int, uint> regs = null;
-            if (matc + 12 < _d.Length && _d[matc] == 'M' && _d[matc + 1] == 'A' && _d[matc + 2] == 'T' && _d[matc + 3] == 'C')
-            {
-                int count = I(matc + 4);
-                var words = new uint[count * 2];
-                for (int k = 0; k < words.Length && matc + 12 + 4 * k + 4 <= _d.Length; k++) words[k] = BitConverter.ToUInt32(_d, matc + 12 + 4 * k);
-                regs = Pica.Last(words);
-                Describe(regs, e.Pica);
-            }
+            var regs = Matc(I(o + 0x158));
+            if (regs != null) Describe(regs, e.Pica);
 
             // ---- Textures (two descriptions of 0x7C bytes from 0x40) ----
             var texJson = new List<object>();
             for (int slot = 0; slot < 2; slot++)
             {
-                int t = o + 0x40 + 0x7C * slot;
-                int w = BitConverter.ToUInt16(_d, t), h = BitConverter.ToUInt16(_d, t + 2);
-                if (w == 0 || h == 0) continue;
-                int code = I(t + 0x6C), size = I(t + 0x70), off = I(t + 0x74);
-                // the MATC's own format register for the unit wins (0x08E unit 0, 0x096 unit 1)
-                int format = regs != null && regs.TryGetValue(slot == 0 ? 0x08E : 0x096, out var fr) ? PicaFromRegister((int)fr & 0xF) : -1;
-                if (format < 0 && !Formats.TryGetValue(code, out format)) continue;
-                string name = $"{prefix}_t{off:X}";
-                if (!Textures.TryGetValue(name, out var tex))
-                {
-                    tex = new Texture { Width = w, Height = h, Format = format, Name = name };
-                    try { tex.Rgba = PicaTexture.Decode(_d, _texBlock + off, w, h, format); }
-                    catch (IndexOutOfRangeException) { continue; }
-                    // single channel formats: intensity and alpha alike (a particle mask)
-                    if (format == PicaTexture.L8 || format == PicaTexture.A8 || format == PicaTexture.L4 || format == PicaTexture.A4)
-                        for (int p = 0; p < w * h; p++)
-                        {
-                            byte v = format == PicaTexture.A8 || format == PicaTexture.A4 ? tex.Rgba[4 * p + 3] : tex.Rgba[4 * p];
-                            tex.Rgba[4 * p] = tex.Rgba[4 * p + 1] = tex.Rgba[4 * p + 2] = tex.Rgba[4 * p + 3] = v;
-                        }
-                    // PICA rows run bottom-up: flipped so the image's top is the texture's top (the Normal type's
-                    // mark pointed down before)
-                    int stride = w * 4;
-                    var row = new byte[stride];
-                    for (int y = 0; y < h / 2; y++)
-                    {
-                        Buffer.BlockCopy(tex.Rgba, y * stride, row, 0, stride);
-                        Buffer.BlockCopy(tex.Rgba, (h - 1 - y) * stride, tex.Rgba, y * stride, stride);
-                        Buffer.BlockCopy(row, 0, tex.Rgba, (h - 1 - y) * stride, stride);
-                    }
-                    Textures[name] = tex;
-                }
+                var tex = TextureAt(o + 0x40 + 0x7C * slot, regs, slot, prefix);
+                if (tex == null) continue;
+                string name = tex.Name;
                 e.Textures[slot] = tex;
                 // texture animation block (0x78 bytes) of this slot
                 int a = o + 0x338 + 0x78 * slot;
@@ -224,6 +239,14 @@ namespace PokeModelExporter.Ctr
             j["air"] = Num(air > 0 ? (float)Math.Sqrt(air) : 1);
             j["gravity"] = Arr(V(o + 0x304, 3, Cm * 0.25f));
             j["positionRandom"] = Num(F(o + 0x314) * Cm);
+            // NintendoWare's spread vector (0x2F4: a random velocity +- per axis) and Y-axis diffusion velocity (0x310: a speed away
+            // from the emitter's Y axis, negative towards it), per frame like the speeds [data: 0x310 is 10 / 15 on Snuggle
+            // Forever's sweat drops (they fan out from Absol's head in the game, 703), -3.91 on lines flying in, 0.2 jitters;
+            // 0x2F4 0.625 in Z on kona_rain]: as Sword/Shield's "xzSpeed" / "spread" (FxEmitterAnimator.BirthVelocity).
+            float yDiffusion = F(o + 0x310);
+            if (yDiffusion != 0) j["xzSpeed"] = Num(yDiffusion * Cm * 0.5f);
+            float[] spreadVec = V(o + 0x2F4, 3, Cm * 0.5f);
+            if (spreadVec[0] != 0 || spreadVec[1] != 0 || spreadVec[2] != 0) j["spread"] = Arr(spreadVec);
 
             // ---- Look ----
             j["billboard"] = I(o + 0x328);
@@ -270,21 +293,208 @@ namespace PokeModelExporter.Ctr
                 SizeKey(st3 / 100f, s0[0] + sd1[0], s0[1] + sd1[1]), SizeKey(1, s0[0] + sd1[0] + sd2[0], s0[1] + sd1[1] + sd2[1]),
             };
 
-            // rotation: the mode (0 none, 1 X, 2 Y, 3 Z, 4 XYZ); a single axis keeps its values in the first component
+            // rotation: the mode (0 none, 1 X, 2 Y, 3 Z, 4 XYZ), then the start turn (vec3 at 0x508), its random range (0x514), the
+            // spin per frame (0x520), its random (0x52C) and the spin's resistance (0x538). Over every emitter of a/0/8/7 a
+            // single-axis mode only ever fills its own axis' lane: X 0x508 / 0x514, Y 0x50C / 0x518 / 0x524 / 0x530, Z 0x510 /
+            // 0x51C / 0x528 / 0x534; 0x538 is 1.0 (none) or 0.95, 0.9 ... in every emitter [data]. The float at 0x504 is no
+            // rotation (2.0, 8.02, 40 under single-axis modes; on directional particles, below). The old reading (vec3s from
+            // 0x504, one field early) is kept as "legacyRotation" (CtrLibrary: SwshResearch.UsumRotationLayout).
             int mode = I(o + 0x18C);
             j["rotationType"] = mode;
-            float[] rot = V(o + 0x504, 3), rotRandom = V(o + 0x510, 3), spin = V(o + 0x51C, 3, 0.5f), spinRandom = V(o + 0x528, 3, 0.5f);
-            if (mode >= 1 && mode <= 3)
-            {
-                int axis = mode - 1;
-                rot = OnAxis(rot, axis); rotRandom = OnAxis(rotRandom, axis); spin = OnAxis(spin, axis); spinRandom = OnAxis(spinRandom, axis);
-            }
+            float[] rot = V(o + 0x508, 3), rotRandom = V(o + 0x514, 3), spin = V(o + 0x520, 3, 0.5f), spinRandom = V(o + 0x52C, 3, 0.5f);
+            if (mode == 0) { rot = new float[3]; rotRandom = new float[3]; spin = new float[3]; spinRandom = new float[3]; }
             j["rotation"] = Arr(rot); j["rotationRandom"] = Arr(rotRandom); j["spin"] = Arr(spin); j["spinRandom"] = Arr(spinRandom);
-            float inertia = F(o + 0x534);
-            j["spinResistance"] = Num(inertia > 0 ? (float)Math.Sqrt(inertia) : 1);
+            float resistance = F(o + 0x538);
+            j["spinResistance"] = Num(resistance > 0 && resistance < 1 ? (float)Math.Sqrt(resistance) : 1);
+            {
+                float[] r0 = V(o + 0x504, 3), rr0 = V(o + 0x510, 3), sp0 = V(o + 0x51C, 3, 0.5f), sr0 = V(o + 0x528, 3, 0.5f);
+                if (mode >= 1 && mode <= 3)
+                {
+                    int axis = mode - 1;
+                    r0 = OnAxis(r0, axis); rr0 = OnAxis(rr0, axis); sp0 = OnAxis(sp0, axis); sr0 = OnAxis(sr0, axis);
+                }
+                float inertia = F(o + 0x534);
+                j["legacyRotation"] = new Dictionary<string, object>
+                {
+                    ["rotation"] = Arr(r0), ["rotationRandom"] = Arr(rr0), ["spin"] = Arr(sp0), ["spinRandom"] = Arr(sr0),
+                    ["spinResistance"] = Num(inertia > 0 ? (float)Math.Sqrt(inertia) : 1),
+                };
+            }
+            // The particle's offset from its position, in its own size (x, y at 0x32C / 0x330): 0.5 = the quad's edge on the
+            // particle [data: 0.5 on "drop", "line_up", "wind", "base01_ybill" (grown from their base), -0.5 / -0.45 on the
+            // speed lines flying in, 0.5 on both of Snuggle Forever's eyescreen boxes, one of them turned half round].
+            float offX = F(o + 0x32C), offY = F(o + 0x330);
+            if (offX != 0 || offY != 0) j["particleOffset"] = Arr(new[] { offX, offY });
+            // 0x504: on directional particles (vertex transforms 3 / 4 / 8) a stretch along the velocity [data: 1.0 on
+            // Snuggle Forever's kona_rain (round dots in the file, magenta streaks in the game), 3.89 / 8.02 on "line",
+            // 1.36 on "1_nor_grain_ball01", 0.5 on "water_fly"; under single-axis rotation modes too]: written as read.
+            float vel = F(o + 0x504);
+            if (vel != 0) j["velocityStretch"] = Num(vel);
             if (regs != null) Classify(regs, j);
+            ReadFields(o, e.Type, j);
+            ReadComplex(o, e.Type, j, prefix);
             j["gammaSpace"] = true; // the 3DS has no sRGB: its colours and textures mix as they are
             return e;
+        }
+
+        // A complex emitter (type 1) carries a 0x18-byte block after the simple emitter's 0x548 bytes: u32 child flags, u16 field
+        // flags, u16 fluctuation flags, u16 stripe flags, u16 (pad), u16 offsets of the child, field, fluctuation and stripe data
+        // (from the emitter), u32 the emitter's size. The field data holds one block per flag bit, in bit order, of 16 (0x01
+        // random), 24 (0x02 magnet), 12 (0x04 spin), 12 (0x08 collision), 20 (0x10 convergence) and 16 (0x20 position add)
+        // bytes (the sizes add up to the next offset for every combination over the 3000 resources) [data]. Convergence =
+        // u32 kind, the point (cm), the ratio a 30 fps frame pulls the position toward it (nw::eft's convergence field):
+        // written as our convergence field (kind, x, y, z in metres, ratio per game frame) plus the game's kind.
+        void ReadFields(int o, int type, Dictionary<string, object> j)
+        {
+            if (type != 1 || o + 0x560 > _d.Length) return;
+            int h = o + 0x548;
+            int flags = BitConverter.ToUInt16(_d, h + 4), fieldOffset = BitConverter.ToUInt16(_d, h + 0xE);
+            if ((flags & 0x10) == 0 || fieldOffset == 0) return;
+            int at = o + fieldOffset;
+            foreach (var (bit, size) in new[] { (0x01, 16), (0x02, 24), (0x04, 12), (0x08, 12) })
+                if ((flags & bit) != 0) at += size;
+            if (at + 20 > _d.Length) return;
+            j["convergenceField"] = new object[] { 0, Num(F(at + 4) * Cm), Num(F(at + 8) * Cm), Num(F(at + 12) * Cm), Num(F(at + 16)) };
+            j["convergenceKind"] = I(at);
+        }
+
+        // The rest of a complex emitter's block (header at 0x548, see ReadFields) [data: a census over the 3211 complex emitters
+        // of a/0/8/7, wave 19]:
+        // - random field (field flag 0x01, the first field block): s32 every so many frames, vec3 a random velocity +- per axis
+        //   added then (cm a frame; 218 emitters: Snuggle Forever's leaves 0.28 / 0.4 every frame) -> "randomField" [frames at
+        //   60 fps, x, y, z in our speeds].
+        // - fluctuation (flags at 0x54E: bit 0 on, bit 1 the alpha, bit 2 the scale; 12 bytes at its offset): f32 amplitude,
+        //   f32 rate, u32 a random phase per particle. The rates are 128 / a whole number of frames (64, 42.67, 21.33, 12.8,
+        //   4.27, 2.13 = periods of 2, 3, 6, 10, 30, 60 frames; 0.128 = 1000 on the speed lines: a per-particle dimming) ->
+        //   "fluctuation" [alpha, scale, amplitude, cycles per 60 fps frame, random phase].
+        // - stripe (the emitter's vertex transform 5; 40 bytes): its history at +0x10 (60 on Snuggle Forever's line, 8 on
+        //   Mimikyu's dash stripe 3954, 20 on the Z-Power's tail 4122) -> "stripe" [2, history frames at 60 fps].
+        // - child (child flags bit 0; 0x1E8 bytes, nw::eft's child data): see ReadChild.
+        void ReadComplex(int o, int type, Dictionary<string, object> j, string prefix)
+        {
+            if (type != 1 || o + 0x560 > _d.Length) return;
+            int h = o + 0x548;
+            uint childFlags = (uint)I(h);
+            int fieldFlags = BitConverter.ToUInt16(_d, h + 4), fluctFlags = BitConverter.ToUInt16(_d, h + 6);
+            int childOffset = BitConverter.ToUInt16(_d, h + 0xC), fieldOffset = BitConverter.ToUInt16(_d, h + 0xE);
+            int fluctOffset = BitConverter.ToUInt16(_d, h + 0x10), stripeOffset = BitConverter.ToUInt16(_d, h + 0x12);
+            if ((fieldFlags & 1) != 0 && fieldOffset != 0 && o + fieldOffset + 16 <= _d.Length)
+            {
+                int at = o + fieldOffset;
+                j["randomField"] = new List<object> { Math.Max(1, I(at)) * 2, Num(F(at + 4) * Cm * 0.5f), Num(F(at + 8) * Cm * 0.5f), Num(F(at + 12) * Cm * 0.5f) };
+            }
+            if ((fluctFlags & 1) != 0 && fluctOffset != 0 && o + fluctOffset + 12 <= _d.Length)
+            {
+                int at = o + fluctOffset;
+                j["fluctuation"] = new List<object> { (fluctFlags & 2) != 0 ? 1 : 0, (fluctFlags & 4) != 0 ? 1 : 0, Num(F(at)), Num(F(at + 4) / 128f * 0.5f), I(at + 8) != 0 ? 1 : 0 };
+            }
+            if (stripeOffset != 0 && I(o + 0x328) == 5 && o + stripeOffset + 0x28 <= _d.Length)
+                j["stripe"] = new List<object> { 2, Math.Max(1, I(o + stripeOffset + 0x10)) * 2 };
+            if ((childFlags & 1) != 0 && childOffset != 0 && o + childOffset + 0x1E8 <= _d.Length)
+            {
+                var child = ReadChild(o + childOffset, childFlags, (string)j["name"], prefix);
+                if (j.TryGetValue("randomSeed", out var parentSeed)) child["randomSeed"] = parentSeed;
+                j["children"] = new List<object> { child };
+            }
+        }
+
+        // A child emitter (nw::eft's child data, the 3DS layout) [data: the census of the 816 child blocks; field meanings from
+        // their value ranges and the parents' own fields; wave 19]: 0x00 rate, 0x04 emit timing (% of the parent's life; 100
+        // = at its death), 0x08 life, 0x0C emit step (frames), 0x14 velocity inherit rate, 0x18 own speed out (cm), 0x1C random
+        // velocity (vec3, cm), 0x28 position random (cm), 0x3C blend, 0x44 vertex transform, 0x50 texture description
+        // (0x7C bytes, as the emitter's), 0xD0 / 0xDC colour 0 / 1, 0xEC alpha, 0xF0 its target, 0xF4 its start, 0xF8 scale
+        // inherit rate, 0xFC scale (vec2, cm), 0x104 its random, 0x108 rotation mode, 0x10C start turn, 0x118 its random, 0x124
+        // spin, 0x130 its random, 0x13C spin resistance, 0x14C gravity (vec3), 0x158 the frame the alpha starts towards its
+        // target, 0x15C the frame it reaches the alpha from its start, 0x160 the frame the scale starts towards its target,
+        // 0x164 the scale target (vec2, x the scale), 0x17C UV scale, 0x1B4 air resistance, 0x1C0 its MATC (render state).
+        // Child flags (eft's): bit 1 colour 0, 2 alpha, 3 scale, 4 rotation, 5 velocity inherited; 6 follows the emitter.
+        // Snuggle Forever's heart (3953): 3 hearts at the flying heart's death (life 8), 5 % of its velocity, 2.5 cm growing to
+        // x1.8, fading from frame 8 of 14: the heart that stops and glows at 467-478 in the game.
+        Dictionary<string, object> ReadChild(int c, uint flags, string parentName, string prefix)
+        {
+            var k = new Dictionary<string, object>();
+            k["name"] = parentName + "_child";
+            var regs = Matc(I(c + 0x1C0));
+            var pica = new Dictionary<string, string>();
+            if (regs != null) Describe(regs, pica);
+            var tex = TextureAt(c + 0x50, regs, 0, prefix);
+            var texJson = new List<object>();
+            if (tex != null)
+            {
+                float[] uvScale = V(c + 0x17C, 2);
+                texJson.Add(new Dictionary<string, object>
+                {
+                    ["slot"] = 0, ["name"] = tex.Name,
+                    ["wrap"] = new object[] { WrapOf(regs, 0, 0), WrapOf(regs, 0, 1) },
+                    ["uvScale"] = new object[] { Num(uvScale[0] == 0 ? 1 : uvScale[0]), Num(uvScale[1] == 0 ? 1 : uvScale[1]) },
+                });
+            }
+            k["textures"] = texJson;
+            int life = Math.Max(1, I(c + 0x08));
+            k["childTiming"] = Math.Max(0, Math.Min(100, I(c + 0x04)));
+            k["rate"] = Num(Math.Max(1, I(c)));
+            k["interval"] = Math.Max(0, Math.Max(1, I(c + 0x0C)) * 2 - 1);
+            k["oneTime"] = false;
+            k["life"] = life * 2;
+            k["follow"] = (flags & 0x40) != 0 ? 0 : 1;
+            k["speed"] = Num(F(c + 0x18) * Cm * 0.5f);
+            float[] spread = V(c + 0x1C, 3, Cm * 0.5f);
+            if (spread[0] != 0 || spread[1] != 0 || spread[2] != 0) k["spread"] = Arr(spread);
+            k["positionRandom"] = Num(F(c + 0x28) * Cm);
+            k["shape"] = 0;
+            k["direction"] = Arr(new float[] { 0, 1, 0 });
+            k["diffusion"] = Num(1);
+            float air = F(c + 0x1B4);
+            k["air"] = Num(air > 0 ? (float)Math.Sqrt(air) : 1);
+            k["gravity"] = Arr(V(c + 0x14C, 3, Cm * 0.25f));
+            k["billboard"] = I(c + 0x44);
+            int blend = I(c + 0x3C);
+            k["blend"] = blend == 3 ? 4 : blend == 4 ? 3 : blend;
+            if (regs != null) k["pica"] = pica;
+            // colours: constant
+            k["color0"] = Arr(V(c + 0xD0, 3)); k["color0Type"] = 0;
+            k["color1"] = Arr(V(c + 0xDC, 3)); k["color1Type"] = 0;
+            k["colorScale"] = Num(1);
+            // alpha: from its start to the alpha by the base frame, held, then to the target from the start frame to the end
+            float alpha = F(c + 0xEC), alphaTarget = F(c + 0xF0), alphaInit = F(c + 0xF4);
+            float baseT = Math.Min(1, Math.Max(0, I(c + 0x15C) / (float)life)), fadeT = Math.Min(1, Math.Max(baseT, I(c + 0x158) / (float)life));
+            k["alpha0Type"] = 2;
+            k["alpha0"] = Num(alpha);
+            k["alpha0Keys"] = new List<object>
+            {
+                new object[] { 0, Num(baseT > 0 ? alphaInit : alpha) }, new object[] { Num(baseT), Num(alpha) },
+                new object[] { Num(fadeT), Num(alpha) }, new object[] { 1, Num(fadeT < 1 ? alphaTarget : alpha) },
+            };
+            // size: its own (or the parent's x the inherit rate, FxParticles), then to x the target from the scale's start frame
+            float[] scale = V(c + 0xFC, 2, Cm), target = V(c + 0x164, 2);
+            float scaleT = Math.Min(1, Math.Max(0, I(c + 0x160) / (float)life));
+            bool grows = scaleT < 1;
+            k["size"] = Arr(new[] { scale[0], scale[1], scale[0] });
+            float sr = F(c + 0x104) * 100;
+            k["sizeRandom"] = Arr(new[] { sr, sr, sr });
+            k["sizeKeys"] = new List<object>
+            {
+                SizeKey(0, 1, 1), SizeKey(scaleT, 1, 1), SizeKey(scaleT, 1, 1),
+                SizeKey(1, grows ? target[0] : 1, grows ? target[1] : 1),
+            };
+            int mode = I(c + 0x108);
+            k["rotationType"] = mode;
+            if (mode != 0)
+            {
+                k["rotation"] = Arr(V(c + 0x10C, 3)); k["rotationRandom"] = Arr(V(c + 0x118, 3));
+                k["spin"] = Arr(V(c + 0x124, 3, 0.5f)); k["spinRandom"] = Arr(V(c + 0x130, 3, 0.5f));
+            }
+            float resistance = F(c + 0x13C);
+            k["spinResistance"] = Num(resistance > 0 && resistance < 1 ? (float)Math.Sqrt(resistance) : 1);
+            k["inherit"] = new Dictionary<string, object>
+            {
+                ["velocity"] = (flags & 0x20) != 0, ["scale"] = (flags & 0x08) != 0, ["rotate"] = (flags & 0x10) != 0,
+                ["color0"] = (flags & 0x02) != 0, ["color1"] = false, ["alpha0"] = (flags & 0x04) != 0, ["alpha1"] = false,
+                ["velocityRate"] = Num(F(c + 0x14)), ["scaleRate"] = Num(F(c + 0xF8)),
+            };
+            if (regs != null) Classify(regs, k);
+            k["gammaSpace"] = true;
+            return k;
         }
 
         // The particle combiner (174 setups over every emitter; six cover 80%) in our particle shader's terms. The game

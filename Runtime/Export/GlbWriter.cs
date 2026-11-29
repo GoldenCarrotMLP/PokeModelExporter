@@ -24,12 +24,19 @@ namespace PokeModelExporter.Export
         // textures: texture file name (as referenced by materials) -> PNG bytes; may be empty.
         // mapMaterial: how each material uses the textures (default: base color + normal map by name).
         // extraImages: PNGs with no glTF role (e.g. subsurface masks, icons), kept as images with extras.role.
+        // blobs: raw data with no glTF role (Sword/Shield's fields: the light probes as half floats), each its own buffer view,
+        // listed in the root's extras: {"blobs": {name: {"view": n, ...meta}}} (blobMeta: name -> extra JSON members).
         public static byte[] Write(ModelData model, IReadOnlyDictionary<string, byte[]> textures, Func<MaterialData, MaterialMapping> mapMaterial = null,
-            IReadOnlyDictionary<string, byte[]> extraImages = null)
+            IReadOnlyDictionary<string, byte[]> extraImages = null, IReadOnlyDictionary<string, byte[]> blobs = null, IReadOnlyDictionary<string, string> blobMeta = null)
         {
             var w = new GlbWriter();
+            w._blobs = blobs;
+            w._blobMeta = blobMeta;
             return w.Build(model, textures, mapMaterial ?? MaterialMapping.Default, extraImages);
         }
+
+        IReadOnlyDictionary<string, byte[]> _blobs;
+        IReadOnlyDictionary<string, string> _blobMeta;
 
         byte[] Build(ModelData model, IReadOnlyDictionary<string, byte[]> textures, Func<MaterialData, MaterialMapping> mapMaterial,
             IReadOnlyDictionary<string, byte[]> extraImages)
@@ -112,6 +119,7 @@ namespace PokeModelExporter.Export
                 if (n.Scale != Vector3.One) parts.Add($"\"scale\":[{F(n.Scale.X)},{F(n.Scale.Y)},{F(n.Scale.Z)}]");
                 if (childLists[i].Count > 0) parts.Add($"\"children\":[{string.Join(",", childLists[i].ConvertAll(c => (1 + c).ToString()))}]");
                 if (n.IsLocator) parts.Add($"\"extras\":{{\"locator\":true,\"set\":{Str(n.LocatorSet)}}}");
+                else if (n.GfFlags >= 0) parts.Add($"\"extras\":{{\"gfFlags\":{n.GfFlags}}}");
                 nodes.Add("{" + string.Join(",", parts) + "}");
             }
 
@@ -237,6 +245,17 @@ namespace PokeModelExporter.Export
                 for (int i = 0; i < referencedImages; i++) tex.Add($"{{\"source\":{i},\"sampler\":0}}");
                 j.Append($",\"textures\":[{string.Join(",", tex)}]");
                 j.Append(",\"samplers\":[{\"magFilter\":9729,\"minFilter\":9987,\"wrapS\":10497,\"wrapT\":10497}]");
+            }
+            if (_blobs != null && _blobs.Count > 0)
+            {
+                var list = new List<string>();
+                foreach (var kv in _blobs)
+                {
+                    int view = AddView(kv.Value, 0);
+                    string meta = _blobMeta != null && _blobMeta.TryGetValue(kv.Key, out var m) && !string.IsNullOrEmpty(m) ? "," + m : "";
+                    list.Add($"{Str(kv.Key)}:{{\"view\":{view}{meta}}}");
+                }
+                j.Append($",\"extras\":{{\"blobs\":{{{string.Join(",", list)}}}}}");
             }
             j.Append($",\"accessors\":[{string.Join(",", _accessors)}]");
             j.Append($",\"bufferViews\":[{string.Join(",", _bufferViews)}]");
@@ -436,6 +455,12 @@ namespace PokeModelExporter.Export
             var options = new List<string>();
             foreach (var kv in m.ShaderOptions) options.Add($"{Str(kv.Key)}:{Str(kv.Value)}");
             parts.Add($"\"options\":{{{string.Join(",", options)}}}");
+            if (m.Ints.Count > 0)
+            {
+                var ints = new List<string>();
+                foreach (var kv in m.Ints) ints.Add($"{Str(kv.Key)}:{kv.Value}");
+                parts.Add($"\"ints\":{{{string.Join(",", ints)}}}");
+            }
             return "{" + string.Join(",", parts) + "}";
         }
 

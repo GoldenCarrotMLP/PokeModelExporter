@@ -20,6 +20,98 @@ namespace PokeModelExporter.Scarlet
     // the Pokemon involved (size class, Tera type, target count, perspective) are kept for the engine to check.
     public static class SvMoveFx
     {
+        // Experiments (swsh-movefx --allshaders): every emitter carries its own translated program, not only custom shader 1.
+        public static bool AllShaders;
+
+        // Sword/Shield (SwshMoveFx sets these while it writes):
+        // - BeyondCombiner: an emitter whose compiled fragment program reads the shader-parameter inputs (fragment attributes
+        //   5-7: the emitter's shader parameters, an erosion step, an edge band in colour 1) carries its own translated
+        //   program: PokeSim's combiner has none of that (Pyro Ball's halo, ring_wind_red, came out as thin red strokes).
+        //   Custom shader 1 stays with the combiner there (its records' lengths are in centimetres).
+        // - RawAlphaAdd: texture alphas added together aren't clamped before the alpha combiner (the programs ADD them and
+        //   saturate only the result: Pyro Ball's embers, tubu, need circle + cloud > 1 to show at all). Scarlet/Violet's
+        //   programs do the same; its emitters keep the clamp until the owner has seen what changes (96 emitters).
+        public static bool Swsh, BeyondCombiner, RawAlphaAdd;
+        public static bool CustomAction = Environment.GetEnvironmentVariable("SWSH_CADP") != "0"; // (wave 6: CADP custom action 1; "0" = not written, as before)
+        public static bool SphereUv = Environment.GetEnvironmentVariable("SV_SPHERE_UV") != "0"; // (z54: "sphereUv" written; "0" = not, as before)
+        // (z69) Scarlet/Violet's own BeyondCombiner: a custom-shader-0 emitter whose compiled fragment program reads the shader-parameter
+        // inputs (an erosion step over texture 2, an edge band in colour 1, texture 1 in the colour only) carries its translated program.
+        // The combiner multiplied all three textures' alphas and its alpha test removed nearly every pixel: Flare Blitz's flame rings
+        // (mazzle / bullet "muzzle", hit "ring_wind": cpm_wavering) and the flame tongues on the ground ("Fire_under_typeB") hardly
+        // showed where Violet draws crisp orange flames with a bright edge. Moves and battle effects only (as z54's program.local).
+        // RESEARCH, OFF by default (z69): SV_BEYOND_COMBINER=erosion = only programs with the erosion step (a saturated floor, FLR.SAT:
+        // 233 emitters in 100 files), =all = every program reading those inputs (2,041 emitters in 447 files, their other uses unchecked).
+        // On, Flare Blitz's mazzle rings / ring_wind / flame tongues show as in Violet, but its bullet's trailing "muzzle" rings stay
+        // whole and stack into a dense tunnel (tl 110-134) where Violet shows a few eroded arcs: off until that is understood.
+        public static string SvBeyondCombiner = Environment.GetEnvironmentVariable("SV_BEYOND_COMBINER") ?? "0";
+        // (z73) Scarlet/Violet's shader set 2 (customShader 2) programs recognised by hash too ("glitter": Tera Blast's beam core,
+        // read from its compiled fragment program); until then every set-2 core ran Hyper Beam's formula. SV_SET2_PROGRAMS=0 = not written.
+        public static bool SvSet2Programs = Environment.GetEnvironmentVariable("SV_SET2_PROGRAMS") != "0";
+        public static bool CameraOffsetField = Environment.GetEnvironmentVariable("SV_CAMERA_OFFSET_FIELD") != "0"; // (z69: "cameraOffset" written)
+        // (z82) Scarlet/Violet volumes carry "shapeAxis", "arc" and "sweepRandomStart" as Sword/Shield's do (the sphere's arc type:
+        // 0 = the longitude sweep, 1 = the latitude cap about the axis). Data only: read by PokeSim's SwshResearch.SvSphereShape.
+        // SV_SHAPE_ARC=0 = not written, as before.
+        public static bool SvShapeArc = Environment.GetEnvironmentVariable("SV_SHAPE_ARC") != "0";
+        // (z79) Scarlet/Violet emitters carry their xz speed (the start speed out from the emitter's Y axis), their record's random
+        // seed and the record's centre offset (EmitterStatic 208 / 212: the particle programs add 0.5 x it to the mesh / quad's x, y)
+        // as Sword/Shield's do. Read from Violet's GPU capture of Glaciate's crown (ice_mawari: every crystal's birth velocity is
+        // 0.02 out + 0.015 up, the three layers sub / normal / add with seed 18 hold identical particles, the crystal mesh drawn about
+        // its own origin with centre (0, 0)). Data only: read by PokeSim's SwshResearch.SvXzSpeed / SvSharedSeed / SvRecordCentre.
+        // SV_CROWN_FIELDS=0 = not written, as before.
+        public static bool SvCrownFields = Environment.GetEnvironmentVariable("SV_CROWN_FIELDS") != "0";
+        // (z85, wave 13) Scarlet/Violet emitters carry their convergence field (FCOV) as Sword/Shield's do ("convergenceField": the
+        // particle pulled its ratio of the way to a point each frame; Chloroblast's charge line_fly 0.075, Flare Blitz's charge fire_Copy1
+        // 0.07, both at the emitter's origin: the streaks that close in on the charge in Violet) and an equal-division sphere's table
+        // index (volume 5 / 6, record byte 0x83c / 0x83d: "sphereDivIndex"; Blood Moon's moon flash rays, index 3). Data only: read by
+        // PokeSim's SwshResearch.SvConvergence / SvSphereDivisions. SV_FIELDS_Z85=0 = not written, as before.
+        public static bool SvFieldsZ85 = Environment.GetEnvironmentVariable("SV_FIELDS_Z85") != "0";
+        // (z88, wave 14) Scarlet/Violet emitters carry their draw path ("drawPath", EmitterInfo's word after the random seed): the pass
+        // Violet draws the emitter in [emulator: GPU captures of Blood Moon / Chloroblast / Flare Blitz / Electro Drift / Thunder / Trick
+        // Room, H:\PokeSimWork\emu\20261127-054635-z88]. Data only: read by PokeSim's SwshResearch.SvDrawPasses. SV_DRAW_PATH=0 = not
+        // written, as before. SV_RECORD_HEADS=1 (research, never in the cache): every emitter's first record bytes ("recHead") for
+        // matching a capture's draws to emitters.
+        public static bool SvDrawPath = Environment.GetEnvironmentVariable("SV_DRAW_PATH") != "0";
+        // (z88: a texture slot's scroll / rotate / scale values each by its own switch. RESEARCH, off by default: it changes values
+        // the combiner reads with no runtime switch (643 combiner emitters' texture entries in ~250 moves), so it waits for the same
+        // per-switch survey as the runtime rules it belongs with (SwshResearch's z88 block). "1" = on.)
+        public static bool SvUvFeatures = Environment.GetEnvironmentVariable("SV_UV_FEATURES") == "1";
+        public static bool SvEmitDistance = Environment.GetEnvironmentVariable("SV_EMIT_DISTANCE") != "0"; // (z88: "emitByDistance" for Scarlet/Violet's emitters too)
+        static readonly bool SvRecordHeads = Environment.GetEnvironmentVariable("SV_RECORD_HEADS") == "1";
+        // (z88) Scarlet/Violet's divided circles / lines (volume 2 / 13): "divisionEmit" = how the record emits over the divisions
+        // (0x874: 0 = a particle on EVERY division each emission, whatever the rate; 1 = `rate` particles on random divisions; 2 = on
+        // the divisions in turn), "lineDivisions" (a line's own count, 0x888: "divisions" is the circle's, 0x880, whatever the
+        // volume) and "divisionRandom" (%, 0x884 / 0x88c: an emission leaves up to that share of the divisions out). Violet's GPU
+        // captures: 12 type-0 emitters of Chloroblast, Flare Blitz, Electro Drift and Thunder hold exactly `divisions` particles per
+        // birth time at rates 1-6. 1,668 emitters in 442 moves (1,479 type 0, 96 type 1, 93 type 2). "0" = not written, as before.
+        public static bool SvDivisionFields = Environment.GetEnvironmentVariable("SV_DIVISION_FIELDS") != "0";
+        static readonly System.Text.RegularExpressions.Regex ErosionStep = new System.Text.RegularExpressions.Regex(@"\bFLR(?:\.[A-Z0-9]+)*\.SAT\b", System.Text.RegularExpressions.RegexOptions.Compiled);
+        // (z88, 2026-11-27) SV_BEYOND_COMBINER=proven = the erosion programs checked against Violet's own frames only: Flare Blitz
+        // 394's flame rings (mazzle / bullet "muzzle", hit "ring_wind") and floor flames ("Fire_under_typeB"), four programs, five
+        // emitters in two moves (Raging Bull 862 shares the muzzle ring's). What kept z69's switch off, the bullet's ring tunnel,
+        // was the missing emission by distance (SvEmitDistance). The all-78 survey with every erosion program on (=erosion) showed
+        // two more that are NOT right yet: Thunderous Kick 823's "Bom_many" and Seismic Toss 69's "earth_main", sphere primitives
+        // that come out whole (a 7 m white / brown cloud over the frame where Violet shows small puffs / rocks). So =erosion and
+        // =all stay research.
+        static readonly HashSet<string> ProvenErosion = new HashSet<string> { "b309cdfd4a39ddd2", "16ea202348bd8835", "fcce60c78fe44463", "86f8e07d4f586c10" };
+        static bool SvOwnProgram(VfxbFile file, VfxbEmitter e) =>
+            SvBeyondCombiner != "0" && MovesAndBattle && ReadsShaderParameters(file, e) && (SvBeyondCombiner == "all" || ErosionStep.IsMatch(file.FragmentProgram(e.ShaderIndex) ?? ""))
+            && (SvBeyondCombiner != "proven" || ProvenErosion.Contains(SvShaderGen.Key(file, e) ?? ""));
+        public static bool MovesAndBattle = true; // (z54: set per file by the movefx command: false for the Tera / raid / Mega / evolution / picnic scenes)
+        static readonly System.Text.RegularExpressions.Regex SphereSignature = new System.Text.RegularExpressions.Regex(
+            @"MAX\.F\.SAT \S+\.z, \S+, \{0\.200000003[^\n]*\n(?:[^\n]*\n){0,24}?DIV\.F32 \S+, \{2, 0, 0, 0\}\.x", System.Text.RegularExpressions.RegexOptions.Compiled);
+        static bool SphereMapped(string vertexProgram) => vertexProgram != null && SphereSignature.IsMatch(vertexProgram);
+        // Emitters drawn with their own translated program whatever their custom shader (SwshMoveFx: Sword/Shield's blend 5
+        // without shader type 1, whose shape is in their program: Eternabeam's storm plates and cloud ring).
+        public static readonly HashSet<VfxbEmitter> OwnProgram = new HashSet<VfxbEmitter>();
+        static readonly string[] SwshFieldBlocks = { "FRND", "FRN1", "FMAG", "FSPN", "FCOL", "FCOV", "FPAD", "FCLN", "FCSF" };
+
+        // Whether an emitter's compiled fragment program reads the inputs the combiner can't model.
+        static bool ReadsShaderParameters(VfxbFile file, VfxbEmitter e)
+        {
+            string fp = file.FragmentProgram(e.ShaderIndex);
+            return fp != null && (fp.Contains("fragment.attrib[5]") || fp.Contains("fragment.attrib[6]") || fp.Contains("fragment.attrib[7]"));
+        }
+
         // Condition values that hold in a normal trainer singles battle (None always holds).
         static readonly Dictionary<string, string[]> Static = new Dictionary<string, string[]>
         {
@@ -76,9 +168,14 @@ namespace PokeModelExporter.Scarlet
         // side; AttackerForward = the opponent; Defender... the same for the target). Amnesia's "?" smoke turns to face it.
         static readonly HashSet<string> Runtime = new HashSet<string> { "PokeSizeCategory", "TargetMulti", "SelfOther", "PokeGem", "PokeGemType", "TargetPosition" };
 
+        // (z79) Physics/CastRay (422 commands in the timelines): a ray from the object down that puts it on the ground (Glaciate's
+        // crown on the floor in Violet's GPU capture). Kept unless SV_CAST_RAY=0 (as before z79: dropped).
+        public static bool SvCastRay = Environment.GetEnvironmentVariable("SV_CAST_RAY") != "0";
+
         // Command types worth replaying (the camera too: CompositionCamera* framings, ResetBattleCamera); the rest drive
         // SV's UI, collision and debugging.
         static bool Keep(string type) =>
+            SvCastRay && type == "Physics/CastRay" ||
             type.StartsWith("Particle/", StringComparison.Ordinal) ||
             type.StartsWith("GameObject/", StringComparison.Ordinal) && type != "GameObject/DisableCulling" && type != "GameObject/DisableOcclusion" ||
             type.StartsWith("Audio/PostEvent", StringComparison.Ordinal) ||
@@ -249,7 +346,7 @@ namespace PokeModelExporter.Scarlet
         }
 
         // Each texture an emitter (or its children) uses, with the flipbook grid it's cut into.
-        static void ReportTextures(VfxbEmitter e, VfxbFile file, string path, Action<string, string, int, int> onTexture)
+        internal static void ReportTextures(VfxbEmitter e, VfxbFile file, string path, Action<string, string, int, int> onTexture)
         {
             for (int i = 0; i < 3; i++)
             {
@@ -261,10 +358,12 @@ namespace PokeModelExporter.Scarlet
             foreach (var c in e.Children) ReportTextures(c, file, path, onTexture);
         }
 
-        static void ReportPrimitives(VfxbEmitter e, VfxbFile file, string path, Action<string, string, BfresPrimitives.Primitive> onPrimitive)
+        internal static void ReportPrimitives(VfxbEmitter e, VfxbFile file, string path, Action<string, string, BfresPrimitives.Primitive> onPrimitive)
         {
             if (e.PrimitiveId != ulong.MaxValue && file.Primitives.TryGetValue(e.PrimitiveId, out var prim) && prim.Positions != null)
                 onPrimitive(path, prim.Name, prim);
+            if (Swsh && e.VolumeType == 15 && file.TryVolumePrimitive(e.VolumePrimitiveId, out var volume) && volume.Positions != null) // (z86: PRMA's too)
+                onPrimitive(path, volume.Name, volume);
             foreach (var c in e.Children) ReportPrimitives(c, file, path, onPrimitive);
         }
 
@@ -275,6 +374,14 @@ namespace PokeModelExporter.Scarlet
         {
             ["a0b7812329521b250fbc27d99fd842f8"] = "jewel", // effect/battle_ej/ej_transform_start/ej_transform01_c03_crystal02 core*
             ["02e4abb1ab6e6ca4ac2ec0d2c2355293"] = "sheen", // its surface* children
+            // (z73) shader set 2 (SvSet2Programs): effect/battle_ew/ew0851/ew0851_00_beam beam_core (also ew0851_18_beam and
+            // ew0906_*_at_beam): colour 1 -> 0 by texture 0 pushed by texture 1.r x csdp56, the edge colour x weight where
+            // sat(csdp52 x (1 - V.N)^csdp48) is low, + texture 2.r^csdp60 x alpha 1 (Tera Blast's gold beam and its glitter)
+            ["547d73ea20d7251f3d1833bac20095b0"] = "glitter",
+            // (z81) shader set 2: effect/battle_ew/ew0901/ew0901_beam beam_core / beam_core_Copy1 (Blood Moon): colour 1 -> 0 by texture
+            // 0 squared (its UVs pushed by texture 2.r squared x csdp60) where sat(csdp52 x (1 - V.N)^csdp48) is high, the edge colour x
+            // weight where it is low, + the edge colour x csdp56 where floor((texture 1.a + 1) x (1 - V.N) x alpha 1) >= 1 (CSDP bytes)
+            ["58355b32b364be38d65aac3c304ef410"] = "edgecore",
         };
 
         static string Program(string fp)
@@ -348,7 +455,7 @@ namespace PokeModelExporter.Scarlet
             w.EndArray();
         }
 
-        static int Emitter(JsonWriter w, VfxbEmitter e, VfxbFile file, bool child)
+        internal static int Emitter(JsonWriter w, VfxbEmitter e, VfxbFile file, bool child)
         {
             int count = 1;
             w.BeginObject().Name("name").Value(e.Name);
@@ -392,17 +499,58 @@ namespace PokeModelExporter.Scarlet
             {
                 Floats(w, "radius", e.VolumeRadius);
                 FloatsIf(w, "shapeScale", e.VolumeFormScale, 1);
+                // Volume 15: particles are born on the vertices of a primitive (Surging Strikes' kick droplets on the
+                // band's mesh). Written for Sword/Shield only: Scarlet/Violet's 124 such emitters keep emitting from a
+                // point until the owner says otherwise (no SV move changes without an OK).
+                if (Swsh && e.VolumeType == 15 && e.VolumePrimitiveId != ulong.MaxValue)
+                    w.Name("shapePrimitive").Value(file.TryVolumePrimitive(e.VolumePrimitiveId, out var volume) ? volume.Name : e.VolumePrimitiveId.ToString("X16")) // (z86: a PRMA mesh is named by its id the same way)
+                        .Name("shapePrimitiveOrder").Value(e.VolumePrimitiveEmitType);
                 if (Math.Abs(e.SweepLongitude - 2 * Math.PI) > 1e-3) w.Name("sweep").Raw(N(e.SweepLongitude));
                 if (e.SweepStart != 0) w.Name("sweepStart").Raw(N(e.SweepStart));
                 if (e.CaliberRatio != 1) w.Name("caliber").Raw(N(e.CaliberRatio));
                 if (e.VolumeType == 12 || e.VolumeType == 13) w.Name("lineLength").Raw(N(e.LineLength)).Name("lineCenter").Raw(N(e.LineCenter));
                 if (e.CircleDivisions > 1) w.Name("divisions").Value(e.CircleDivisions);
+                if (!Swsh && SvDivisionFields && (e.VolumeType == 2 || e.VolumeType == 13)) // (z88)
+                {
+                    w.Name("divisionEmit").Value(e.VolumePrimitiveEmitType);
+                    if (e.VolumeType == 13) w.Name("lineDivisions").Value(e.LineDivisions);
+                    int divisionRandom = e.VolumeType == 13 ? e.LineDivisionRandom : e.CircleDivisionRandom;
+                    if (divisionRandom != 0) w.Name("divisionRandom").Value(divisionRandom);
+                }
+                if (!Swsh && SvFieldsZ85 && (e.VolumeType == 5 || e.VolumeType == 6)) w.Name("sphereDivIndex").Value(e.VolumeType == 5 ? e.SphereDivIndex : e.SphereDiv64Index); // (z85)
                 if (Math.Abs(e.SweepLatitude - Math.PI) > 1e-3) w.Name("latitude").Raw(N(e.SweepLatitude));
+                // Sword/Shield: what the game's own spawning reads (FxEmitterAnimator's game spawn): the cap's axis, the arc
+                // type and a random sweep start.
+                // (z82) Scarlet/Violet's spheres too (SvShapeArc): PokeSim's SV sphere shapes (SwshResearch.SvSphereShape) read
+                // which of the two the record sweeps, the longitude or the latitude cap.
+                if (Swsh || SvShapeArc) { w.Name("shapeAxis").Value(e.VolumeAxis).Name("arc").Value(e.ArcType); if (e.SweepRandomStart) w.Name("sweepRandomStart").Value(true); }
             }
             // Velocity (units per frame), gravity (per frame^2), air resistance (per-frame velocity multiplier)
             if (e.AllDirection != 0) w.Name("speed").Raw(N(e.AllDirection));
             if (e.DirectionalScale != 0) { w.Name("dirSpeed").Raw(N(e.DirectionalScale)); Floats(w, "direction", e.Direction); }
             if (e.DiffusionAngle != 0) w.Name("diffusion").Raw(N(e.DiffusionAngle));
+            // Two more starting velocities (after the direction in the record): a speed away from the emitter's Y axis,
+            // in its XZ plane, and a random one per axis. Surging Strikes' burst (ew818_impact / splahs_under: 0.25 up,
+            // 0.25 out) fans its spikes out with the first; its droplets (dust: +-2.1, 2.1, 0.7) scatter with the second.
+            // Written for Sword/Shield only for now (Scarlet/Violet's emitters carry them too: 0 here keeps its moves).
+            // Emission by distance (the flag beside one-time; then unit, min, max, margin, particle limit): one particle for
+            // every `unit` the emitter itself travels, a frame's travel held between min and max, instead of by time.
+            // Surging Strikes' jab rings (ring_slide: unit 2 cm, max 3 cm a frame, sliding 70 cm in 3 frames) are the
+            // four or five rings laid along that slide, not a loop of 5 every 2 frames. Sword/Shield only for now.
+            // (z88) Scarlet/Violet's too [emulator: Flare Blitz's captured frames, S\w10\z88 in the wave-14 scratch]: the bullet's flame
+            // rings "muzzle" (unit 0.12, min 0.01, max 0.05; rate 2, interval 0) are 2, 5, 7 and 8 at the set's frames 12, 26, 38 and
+            // 48, one per 0.12 of a travel held to 0.05 a game frame, not 2 a frame; the charge streams' child flames "fire_tips"
+            // (unit 0.02, max 0.1) are 4, 9, 14 ... 64 at their parent's ages 2, 4, 6 ... 26, five a game frame, and "core" (unit 0.05,
+            // max 0.04) 0.8 a frame, each by its PARENT PARTICLE's travel. By time they were a tunnel of rings and thin streams.
+            // SV_EMIT_DISTANCE=0 = not written, as before.
+            if ((Swsh || SvEmitDistance) && e.EmitByDistance) Floats(w, "emitByDistance", new[] { e.EmitDistance[0], e.EmitDistance[1], e.EmitDistance[2], e.EmitDistance[3] });
+            if ((Swsh || SvCrownFields) && e.XZDiffusion != 0) w.Name("xzSpeed").Raw(N(e.XZDiffusion));
+            if (!Swsh && SvCrownFields && e.RandomSeed != 0) w.Name("svSeed").Value((long)e.RandomSeed); // (z79, see SvCrownFields)
+            // The emitter's fixed random seed (0 = a new one each play): two emitters with the same seed draw the same
+            // randoms for their n-th particle. Surging Strikes' kick band (kiseki, translated program) and its white sweep
+            // (slash, the combiner) both carry seed 1, one particle each: the same random turn about the band's length.
+            if (Swsh && e.RandomSeed != 0) w.Name("randomSeed").Value((long)e.RandomSeed);
+            if (Swsh) FloatsIf(w, "spread", e.Diffusion, 0);
             if (e.VelocityRandom != 0) w.Name("speedRandom").Raw(N(e.VelocityRandom));
             if (e.PositionRandom != 0) w.Name("positionRandom").Raw(N(e.PositionRandom));
             FloatsIf(w, "gravity", e.Gravity, 0);
@@ -413,11 +561,21 @@ namespace PokeModelExporter.Scarlet
             // 6 complex stripe, 7 primitive, 8 Y-billboard. Blend 0 alpha, 1 additive, 2 subtractive, 3 multiply, 4 screen.
             w.Name("billboard").Value(e.BillboardType).Name("pivot").Value(e.OffsetType).Name("blend").Value(e.BlendType);
             if (!e.DepthTest) w.Name("noDepthTest").Value(true);
+            // Sword/Shield: blending off (the record's render state): drawn opaque, as the game's GPU capture shows Behemoth
+            // Blade's smoke, rocks, platw and tunnel surface (bb-3, 2026-11-18).
+            if (Swsh && !e.BlendEnabled) w.Name("blendOff").Value(true);
             if (e.DisplaySide != 0) w.Name("side").Value(e.DisplaySide);
             // Alpha test: the fragment programs discard pixels failing alpha <func> threshold, whatever the blend
             // (screen-blended bubbles are shaped only by it). func: GL order, 4 = greater.
             if (e.AlphaTest) w.Name("alphaTest").BeginArray().Value(e.AlphaFunc).Raw(N(e.AlphaThreshold)).EndArray();
             if (e.SortType != 0) w.Name("sort").Value(e.SortType);
+            if (!Swsh && SvDrawPath) w.Name("drawPath").Value((long)e.DrawPath); // (z88, see SvDrawPath)
+            // (z88, see SvDrawPath) the record's render state as Violet's draws have it: blending off (an opaque, alpha-tested draw:
+            // Flare Blitz's fire rings and floor flames, Blood Moon's beam core) and the depth write (Chloroblast's smoke puffs)
+            if (!Swsh && SvDrawPath && !e.BlendEnabled) w.Name("blendOff").Value(true);
+            if (!Swsh && SvDrawPath && e.DepthWrite) w.Name("depthWrite").Value(true);
+            if (SvRecordHeads && e.Record != null) w.Name("recHead").Value(Convert.ToBase64String(e.Record, 0, Math.Min(e.Record.Length, 0x2c0)));
+            if (SvRecordHeads && e.Record != null && e.Record.Length >= 0x8c0) w.Name("recTail").Value(Convert.ToBase64String(e.Record, 0x700, e.Record.Length - 0x700));
             w.Name("colorCombiner").Value(e.ColorCombiner).Name("alphaCombiner").Value(e.AlphaCombiner);
             // Colour intensity: multiplies colour 0 and 1 (often far above 1: the game blooms them into white-hot light).
             if (e.ColorScale != 1) w.Name("colorScale").Raw(N(e.ColorScale));
@@ -431,12 +589,22 @@ namespace PokeModelExporter.Scarlet
             // toward c0, times (texture 2 + a1); facing^P.x keeps the body, c1 x (1-facing)^P.y lights the edges; opaque)
             // and "sheen" (light flowing over them: texture 1 x lerp(c1, c0, texture 0.r), UVs pushed by texture 2 and a
             // camera fresnel). P = CSDP bytes 48..60.
-            if (e.CustomShaderIndex == 1 && Program(file.FragmentProgram(e.ShaderIndex)) is string program) w.Name("program").Value(program);
+            if ((e.CustomShaderIndex == 1 || e.CustomShaderIndex == 2 && SvSet2Programs && !Swsh) && Program(file.FragmentProgram(e.ShaderIndex)) is string program) w.Name("program").Value(program);
             // The emitter's own compiled shader translated for Unity (SvShaderGen, only when asked for): the shader's key
             // and the record its programs read as their static uniform block (base64).
-            if (e.CustomShaderIndex == 1 && SvShaderGen.For(file, e) is string svShader)
+            // Sword/Shield: every emitter (2026-11-18). Its translated programs match the game's binaries bit for bit (the
+            // emulator dumps, Docs/swsh-vfx-research.md section 9), so the program is the game's look and the combiner only an
+            // approximation of it; stripes still fail here (their plugin inputs) and stay with the combiner.
+            bool ownProgram = AllShaders || Swsh || (e.CustomShaderIndex == 1 && !Swsh) || (BeyondCombiner && ReadsShaderParameters(file, e)) || OwnProgram.Contains(e)
+                || !Swsh && SvOwnProgram(file, e); // (z69)
+            if (ownProgram && SvShaderGen.For(file, e) is string svShader)
             {
                 w.Name("svShader").Value(svShader).Name("svRecord").Value(SvShaderGen.Record(e));
+                // Sword/Shield: its vertex program moves the particle itself (velocity, air resistance, gravity over its age):
+                // the engine hands it the particle's spawn values and lets it (FxSvParticles.GameMotion).
+                if (Swsh && SvShaderGen.Moves(svShader)) w.Name("svMoves").Value(true);
+                // Sword/Shield: its program outputs premultiplied colour (colour x alpha, alpha; custom shader 1's programs).
+                if (Swsh && SvShaderGen.Premultiplies(svShader)) w.Name("svPremul").Value(true);
                 // Its CSDP payload is the custom shader's reserved block (buffer 10: powers, edge colours... at 48 on).
                 if (e.AttributeData.TryGetValue("CSDP", out var block))
                 {
@@ -448,25 +616,84 @@ namespace PokeModelExporter.Scarlet
             // Stripes (emitter plugins EP02 "stripe", EP03 "super stripe"): each particle draws a ribbon through its last
             // `history` frames of positions instead of its own quad (String Shot's threads, trails behind projectiles).
             // EP02 = 4 enums, a float, then the history length; EP03 = 6 enums, then the history length.
+            // Sword/Shield: the stripe plugin's own floats, for its programs' block 9 (the alpha at the head and tail at 7 / 8;
+            // FxSvStripes). EP02 = 4 enums, a float, the history length, then the alphas.
+            if (Swsh && e.AttributeData.TryGetValue("EP02", out var plugin)) Floats(w, "stripePlugin", plugin);
             if (e.AttributeData.TryGetValue("EP02", out var ep02) && ep02.Length > 5) w.Name("stripe").BeginArray().Value(2).Raw(N(ep02[5])).EndArray();
             else if (e.AttributeData.TryGetValue("EP03", out var ep03) && ep03.Length > 6) w.Name("stripe").BeginArray().Value(3).Raw(N(ep03[6])).EndArray();
             // EP04: drawn in front of the camera (Blizzard's white-out, Tera Blast's screen fire): distance = -float 10.
             if (e.AttributeData.TryGetValue("EP04", out var ep04) && ep04.Length > 10) w.Name("camera").Raw(N(Math.Abs(ep04[10])));
+            // Sword/Shield's custom action 1 (CADP, wave 6; research6 [code 0x9467580 -> 0x9dd80b0 / 0x9dd85e0, emulated]): word 0
+            // bit 0 = the emitter's local rotation applied in the camera's world frame every frame (Behemoth Blade's 76-106 beams in
+            // the screen plane), bit 1 = the set turned about y to point its +Z at the eye; 4 = nothing. SWSH_CADP=0 = not written.
+            if (Swsh && CustomAction && e.AttributeData.TryGetValue("CADP", out var cadp) && cadp.Length > 0)
+            {
+                int action = BitConverter.SingleToInt32Bits(cadp[0]) & 3;
+                if (action != 0) w.Name("swshCustomAction").Value(action);
+            }
             // FSPN (spin field): particles turn around the emitter's axis (int at 4: 0 X, 1 Y, 2 Z) at radians per frame (0)
             // and drift outward per frame (8); keyed curves follow (count at 24 and 172, then { x, y, z, time } keys), not
             // used yet. Confusion's chicks: 0.026 rad/frame around Y.
             if (e.AttributeData.TryGetValue("FSPN", out var fspn) && fspn.Length >= 3 && (fspn[0] != 0 || fspn[2] != 0))
                 w.Name("spinField").BeginArray().Raw(N(fspn[0])).Value(BitConverter.SingleToInt32Bits(fspn[1])).Raw(N(fspn[2])).EndArray();
+            // Sword/Shield's FCOV (convergence field): each frame the particle moves its ratio of the way to a point. Int at 0
+            // the point's kind (0: one in the emitter's frame), floats 4-12 the point (metres here), 16 the ratio, int 20 "the
+            // ratio by a curve over the life" (keys from 32; not carried: Behemoth Blade's gogogo debris only, which keeps
+            // Unity's motion for its spin field). Behemoth Blade's charge streaks (ew781_sword01 kona: 0.13, at the origin).
+            if ((Swsh || SvFieldsZ85) && e.AttributeData.TryGetValue("FCOV", out var fcov) && fcov.Length >= 5)
+                w.Name("convergenceField").BeginArray().Value(BitConverter.SingleToInt32Bits(fcov[0])).Raw(N(fcov[1])).Raw(N(fcov[2])).Raw(N(fcov[3])).Raw(N(fcov[4])).EndArray();
+            // (z85) its ratio by a curve over the life (int at +20 on; +32 key count; keys from +40 { ratio, y, z, time }, time = age / the
+            // record's life): Chloroblast's line_fly 0 -> 0.01 at 43 % -> 0.02 at 70 % -> 0.06, so its streaks fly in slowly, then faster.
+            if (!Swsh && SvFieldsZ85 && e.AttributeData.TryGetValue("FCOV", out var fcovc) && fcovc.Length >= 10 && BitConverter.SingleToInt32Bits(fcovc[5]) != 0)
+            {
+                int keys = Math.Min(BitConverter.SingleToInt32Bits(fcovc[8]), (fcovc.Length - 10) / 4);
+                if (keys > 0)
+                {
+                    w.Name("convergenceCurve").BeginArray();
+                    for (int k = 0; k < keys; k++) w.BeginArray().Raw(N(fcovc[10 + 4 * k + 3])).Raw(N(fcovc[10 + 4 * k])).EndArray();
+                    w.EndArray();
+                }
+            }
+            // Sword/Shield's field blocks as stored (base64 of the raw words, centimetres where they are lengths): the runtime
+            // runs them as the game's CPU particle step does (FxGameSpawn.Fields, main 0x9de7630; 2026-11-18 wave 3). FCSF is
+            // a game callback (no data the step reads), kept for the record.
+            if (Swsh)
+            {
+                bool any = false;
+                foreach (var magic in SwshFieldBlocks)
+                    if (e.AttributeRaw.TryGetValue(magic, out var raw) && raw.Length > 0)
+                    {
+                        if (!any) { w.Name("swshFields").BeginObject(); any = true; }
+                        w.Name(magic).Value(Convert.ToBase64String(raw));
+                    }
+                if (any) w.EndObject();
+            }
             if (e.AttributeData.TryGetValue("CSDP", out var csdp) && csdp.Length >= 20)
                 w.Name("csdp").BeginArray().Raw(N(csdp[12])).Raw(N(csdp[13])).Raw(N(csdp[16])).Raw(N(csdp[17])).Raw(N(csdp[18])).Raw(N(csdp[19]))
                     .Raw(N(csdp[14])).Raw(N(csdp[15])).EndArray(); // then 56, 60: shader set 2's lit-texture weight and its offset
             if (e.ParamKeys != null && e.ParamKeys.Length > 0)
                 w.Name("param").BeginArray().Raw(N(e.ParamKeys[0].X)).Raw(N(e.ParamKeys[0].Y)).Raw(N(e.ParamKeys[0].Z)).EndArray();
             if (e.ShaderType != 0) w.Name("shaderType").Value(e.ShaderType);
+            // (z54) Sphere-mapped texture coordinates (read from the compiled vertex programs: the vertex normal turned into view
+            // space, reflected, uv = r.xy / (2 |r + (0, 0, 1)|) + 0.5): the colour texture is an environment picture over the
+            // mesh, not laid on its UVs. Glaciate's ice (ice_mawari / ice_mannnaka: pale crystals with dark facets in Violet; laid
+            // on the mesh UVs they drew dark blue). The slot: texture 1 when there are two or more (the programs read: Glaciate's
+            // ice_mawari under shader type 2, Glacial Lance's loop_l_240 under type 0), else texture 0. SV_SPHERE_UV=0 = not written.
+            if (SphereUv && MovesAndBattle && !Swsh && SphereMapped(file.VertexProgram(e.ShaderIndex))) w.Name("sphereUv").Value(e.Samplers.Count(s => s.Used) >= 2 ? 1 : 0);
             // Shader type 2 distorts texture 1 by texture 0 (strength per u, v; times the param curve's X).
             // Blend 5 refracts the scene behind by texture 0 with the same strengths (compiled fragment programs).
             if (e.ShaderType == 2 || e.BlendType == 5) w.Name("distortion").BeginArray().Raw(N(e.DistortionStrength[0])).Raw(N(e.DistortionStrength[1])).EndArray();
             if (e.SoftParticle) w.Name("soft").Value(true);
+            // (z69) The camera offset (EmitterStatic 216, metres in Scarlet/Violet): every particle program adds it to the view-space
+            // depth before projecting (toward the eye); PokeSim's combiner reads it from here (the translated programs from the
+            // record). SV_CAMERA_OFFSET_FIELD=0 = not written, as before.
+            if (!Swsh && CameraOffsetField && MovesAndBattle && e.Record != null && e.Record.Length >= 220 && BitConverter.ToSingle(e.Record, 216) is float cameraOffset && cameraOffset != 0 && !float.IsNaN(cameraOffset))
+                w.Name("cameraOffset").Raw(N(cameraOffset));
+            // (z79, see SvCrownFields) the record's centre offset (x, y at EmitterStatic 208 / 212, beside the camera offset at 216)
+            if (!Swsh && SvCrownFields && e.Record != null && e.Record.Length >= 216 && BitConverter.ToSingle(e.Record, 208) is float cx && BitConverter.ToSingle(e.Record, 212) is float cy
+                && (cx != 0 || cy != 0) && !float.IsNaN(cx) && !float.IsNaN(cy))
+                w.Name("recordCentre").BeginArray().Raw(N(cx)).Raw(N(cy)).EndArray();
+            if (RawAlphaAdd) w.Name("rawAdd").Value(true);
             // Fresnel alpha (colour block flag, after soft): the compiled fragment programs multiply alpha by
             // smoothstep(sat((|N.V| - near) / (far - near))), near / far at EmitterStatic +1480 / +1484 (static tail 2, 3).
             // Bite's "_fre" jaws (near 1, far 0): clear where they face the camera, solid at their outline.
@@ -501,6 +728,10 @@ namespace PokeModelExporter.Scarlet
                 if (anim.PatternType != 0)
                 {
                     w.Name("pattern").Value(anim.PatternType).Name("patternCount").Raw(N(p.Count)).Name("patternFrames").Raw(N(p.Frequency));
+                    // (Sword/Shield: a life-fit flipbook with more frames than cells holds its last cell instead of starting
+                    // over: Pyro Ball's fire003, 8 cells of a flame burning out over 12 frames, re-lit its densest cells for
+                    // each puff's last third, a stream of red puffs the game doesn't show.)
+                    if (RawAlphaAdd && anim.PatternType == 1 && p.Count > Math.Max(1, sc.UVDivisions[0]) * Math.Max(1, sc.UVDivisions[1])) w.Name("patternHold").Value(true);
                     if (p.CountRandom != 0) w.Name("patternRandom").Raw(N(p.CountRandom));
                     if (anim.PatternType == 3 || anim.PatternType == 4)
                     {
@@ -516,7 +747,32 @@ namespace PokeModelExporter.Scarlet
                 // the repeat) and the scroll / rotation / scale values are never used (Grassy Terrain's circles carry
                 // a scroll and rotation random they don't show).
                 bool animated = anim.Scroll || anim.Rotate || anim.Scale;
-                FloatsIf(w, "uvScale", sc.Scale, 1);
+                // (z88) Scarlet/Violet: each switch on its own. Violet's own static blocks (the emitter block of every captured draw
+                // against its file record: 145 emitters x 3 slots of seven moves, S\w10\z88\uvblock.py in the wave-14 scratch) hold
+                // the neutral value for a feature that is off, whatever the other two are: scroll add / value / random 0, rotation
+                // add / value / random 0, scale add / random 0 and the scale 1 x 1; no exception in 435 slot blocks. So the program
+                // does use every value it is handed (above), but the game's runtime hands it the file's value only for a feature
+                // that is on: Chloroblast's beam_aura streak textures (scroll and scale on, rotate off) are not turned by their
+                // 90 degrees, Blood Moon's glows (all off) not squashed to 0.48. SV_UV_FEATURES=0 = the rule above, as before.
+                if (!Swsh && SvUvFeatures)
+                {
+                    if (anim.Scale)
+                    {
+                        FloatsIf(w, "uvScale", sc.Scale, 1);
+                        FloatsIf(w, "uvScaleAdd", sc.ScaleAdd, 0);
+                        FloatsIf(w, "uvScaleRandom", sc.ScaleRandom, 0);
+                    }
+                    if (anim.Scroll)
+                    {
+                        FloatsIf(w, "scrollAdd", sc.ScrollAdd, 0);
+                        FloatsIf(w, "scroll", sc.Scroll, 0);
+                        FloatsIf(w, "scrollRandom", sc.ScrollRandom, 0);
+                    }
+                    if (anim.Rotate && (sc.RotationAdd != 0 || sc.Rotation != 0 || sc.RotationRandom != 0))
+                        w.Name("uvRotateAdd").Raw(N(sc.RotationAdd)).Name("uvRotate").Raw(N(sc.Rotation)).Name("uvRotateRandom").Raw(N(sc.RotationRandom));
+                    animated = false; // (written above)
+                }
+                else FloatsIf(w, "uvScale", sc.Scale, 1);
                 if (animated)
                 {
                     FloatsIf(w, "uvScaleAdd", sc.ScaleAdd, 0);
@@ -539,6 +795,11 @@ namespace PokeModelExporter.Scarlet
             Floats(w, "size", e.ParticleScale); FloatsIf(w, "sizeRandom", e.ParticleScaleRandom, 0); Keys(w, "sizeKeys", e.ScaleKeys, 3);
             // Rotation in radians (per frame for "spin")
             w.Name("rotationType").Value(e.RotationType);
+            // (z88, see SvDrawPath) the axes the particle turns about (ParticleData +8..+10; left out = all three, as before)
+            if (!Swsh && SvDrawPath && !(e.RotateAxis[0] && e.RotateAxis[1] && e.RotateAxis[2]))
+                w.Name("rotateAxes").BeginArray().Value(e.RotateAxis[0]).Value(e.RotateAxis[1]).Value(e.RotateAxis[2]).EndArray();
+            if (!Swsh && SvRecordHeads && (e.RotateDirRandom[0] || e.RotateDirRandom[1] || e.RotateDirRandom[2]))
+                w.Name("rotateDirRandom").BeginArray().Value(e.RotateDirRandom[0]).Value(e.RotateDirRandom[1]).Value(e.RotateDirRandom[2]).EndArray();
             FloatsIf(w, "rotation", e.RotateInit, 0); FloatsIf(w, "rotationRandom", e.RotateInitRandom, 0);
             FloatsIf(w, "spin", e.RotateAdd, 0); FloatsIf(w, "spinRandom", e.RotateAddRandom, 0);
             if (e.RotateResistance != 1 && e.RotateResistance != 0) w.Name("spinResistance").Raw(N(e.RotateResistance));
@@ -550,6 +811,7 @@ namespace PokeModelExporter.Scarlet
                 foreach (var a in e.Animations.Where(a => a.Value.Enabled))
                 {
                     w.Name(a.Key).BeginObject().Name("loop").Value(a.Value.Loop);
+                    if (Swsh && a.Value.RandomStart) w.Name("randomStart").Value(true); // (Sword/Shield only, wave 1 2026-11-18: Scarlet/Violet's output unchanged)
                     Keys(w, "keys", a.Value.Keys, 3);
                     w.EndObject();
                 }

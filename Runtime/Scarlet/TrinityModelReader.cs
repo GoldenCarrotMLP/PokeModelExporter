@@ -162,6 +162,40 @@ namespace PokeModelExporter.Scarlet
 
         // ---- Materials ----
 
+        // (z54) The materials' integer parameters (the trmtr's list 9: name + int; an absent value is the schema's 0) into
+        // MaterialData.Ints. Effect models' shader (Effect) combines its three colour textures and its BaseColor / layer colour by
+        // them (Texture1ColorOp / Texture2ColorOp 0 multiply, 1 add, 2 subtract; ColorProcess 0 BaseColor, 1 x BaseColor, 2 lerp
+        // from BaseColorLayer1 to BaseColor, 3 x BaseColor + layer; TextureNColorChannel / AlphaChannel / AlphaOp / AlphaProcess),
+        // read from Violet's own program for Withdraw's shell (GPU capture z54).
+        // uvIndices (svm2, Pokemon): only the UV-set choices (UVIndexLayer5, UVIndexLayerMask, UVIndexAO...: -999 / absent = the
+        // first set, n = TEXCOORD_n), into MaterialData.Floats, so they reach Unity's cooked models too (Floats are cooked, Ints not).
+        public static void ReadIntParameters(string trmdlName, Func<string, byte[]> read, ModelData model, bool uvIndices = false)
+        {
+            var mdl = FbTable.Root(Require(read, trmdlName));
+            var materialFiles = mdl.Vector(3);
+            for (int i = 0; i < materialFiles.Length; i++)
+            {
+                var data = read(materialFiles.String(i));
+                if (data == null) continue;
+                var mats = FbTable.Root(data).Vector(1);
+                for (int k = 0; k < mats.Length; k++)
+                {
+                    var m = mats.Table(k);
+                    var mat = model.Materials.Find(x => x.Name == m.String(0));
+                    if (mat == null) continue;
+                    var ints = m.Vector(9);
+                    for (int v = 0; v < ints.Length; v++)
+                    {
+                        var t = ints.Table(v);
+                        string name = t.String(0);
+                        if (string.IsNullOrEmpty(name)) continue;
+                        if (!uvIndices) mat.Ints[name] = t.I32(1, 0);
+                        else if (name.StartsWith("UVIndex", StringComparison.Ordinal)) mat.Floats[name] = t.I32(1, 0);
+                    }
+                }
+            }
+        }
+
         static void ReadMaterials(FbTable mtr, ModelData model)
         {
             var mats = mtr.Vector(1);

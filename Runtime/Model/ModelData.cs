@@ -14,6 +14,9 @@ namespace PokeModelExporter.Model
         public List<MeshData> Meshes = new List<MeshData>();
         public List<MaterialData> Materials = new List<MaterialData>();
         public List<AnimationData> Animations = new List<AnimationData>();
+        // Texture files a game adapter adds from elsewhere (zs4: a Sword/Shield mark's own texture on a Scarlet/Violet model,
+        // SwshImport.AddMarks), by the name its materials use; SvExporter's bake reads them before the model folder.
+        public Dictionary<string, byte[]> ExtraFiles;
     }
 
     // A skeletal clip: keyframes per bone (by node name). Channels a track lacks keep the rest pose.
@@ -94,6 +97,10 @@ namespace PokeModelExporter.Model
         // Segment scale compensation (Maya's): the parent's scale moves this node (its position) but doesn't scale or
         // skew it. glTF has no such flag; ScaleCompensation.Apply rebuilds it with helper nodes.
         public bool ScaleCompensate;
+        // The 3DS GF bone's flags byte (GfModelPack.Bone.Flags; -1 for other games), written as the node's extras "gfFlags" so
+        // the runtime that plays GF motions on the GLB can read it (bit 0: the bone takes its parent's scale; PokeSim's
+        // CtrMotion, SwshResearch.CtrScaleInherit).
+        public int GfFlags = -1;
         // Effect locator (a named point VFX attach to, e.g. eff_mouth01), not a skinning bone.
         // LocatorSet tells sets apart when a model has several (SV: 00000, 10000, 20000).
         public bool IsLocator;
@@ -132,5 +139,8 @@ namespace PokeModelExporter.Model
         // Per texture slot, how its sampler wraps U and V (trmtr UVWrapMode: 0 repeat, 1 clamp, 6 mirror, 7 mirror once).
         public Dictionary<string, (uint U, uint V)> Wraps = new Dictionary<string, (uint, uint)>();
         public string AlphaType;
+        // The material's integer parameters (trmtr int list: Texture1ColorOp, ColorProcess, TextureNColorChannel...); read for
+        // effect models only (TrinityModelReader.ReadIntParameters), written to the GLB's material extras as "ints".
+        public Dictionary<string, int> Ints = new Dictionary<string, int>();
     }
 }

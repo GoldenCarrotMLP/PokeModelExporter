@@ -24,6 +24,11 @@ namespace PokeModelExporter.Formats
             public string Name;
             public Vector3[] Positions;
             public Vector2[] Uv0;
+            // (z89) The mesh's own normals (_n0) and its texture coordinate attribute's second pair (_u0's z, w when it has four
+            // components, or _u1), null when absent: the particle programs read both (Sword/Shield's lit rocks shade by the
+            // normal and take their albedo by the second pair).
+            public Vector3[] Normals;
+            public Vector2[] Uv1;
             public Vector4[] Colors; // _c0 vertex colour (null when absent): the particle shaders multiply colour and alpha by it
             public int[] Indices;
         }
@@ -87,7 +92,15 @@ namespace PokeModelExporter.Formats
                     if (buffer >= bufferCount) continue;
                     int stride = BitConverter.ToInt32(d, strides + buffer * 0x10);
                     if (name == "_p0") prim.Positions = Read(d, bufferStart[buffer] + offset, stride, vertices, format, v => new Vector3(v[0], v[1], v[2]));
-                    else if (name == "_u0") prim.Uv0 = Read(d, bufferStart[buffer] + offset, stride, vertices, format, v => new Vector2(v[0], v[1]));
+                    else if (name == "_u0")
+                    {
+                        prim.Uv0 = Read(d, bufferStart[buffer] + offset, stride, vertices, format, v => new Vector2(v[0], v[1]));
+                        int layout = format >> 8; // (four components: 8-bit, 16-bit, float)
+                        if (layout == 0x0B || layout == 0x15 || layout == 0x19)
+                            prim.Uv1 = Read(d, bufferStart[buffer] + offset, stride, vertices, format, v => new Vector2(v[2], v[3]));
+                    }
+                    else if (name == "_u1") prim.Uv1 = Read(d, bufferStart[buffer] + offset, stride, vertices, format, v => new Vector2(v[0], v[1]));
+                    else if (name == "_n0") prim.Normals = Read(d, bufferStart[buffer] + offset, stride, vertices, format, v => new Vector3(v[0], v[1], v[2]));
                     else if (name == "_c0") prim.Colors = Read(d, bufferStart[buffer] + offset, stride, vertices, format, v => new Vector4(v[0], v[1], v[2], v[3]));
                 }
                 // First mesh (LOD 0) of the first shape.

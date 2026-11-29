@@ -134,6 +134,16 @@ namespace PokeModelExporter.Ctr
 
         // ---- Rendering ----
         // Stereo interleaved PCM at OutputRate, or null (a stream, or data we can't read).
+        // A note of length 0 whose track ends the moment it starts (`note 0; fin`: 33 of the Z scenes' sounds, Splintered
+        // Stormshards' howls among them) plays its whole wave, a looping one until the script fades it (105): ended
+        // at once it was silence. The footage has them [footage: z20]. False = before (silent).
+        public static bool HeldAtOnce = true;
+        // The sequences' A0 (random) / A1 (variable) prefixes replace the command's last argument; false = before (read as
+        // an extra after it).
+        public static bool PrefixReplaces = true;
+        // A bank's key / velocity range table: its references count from the table's start; false = before (from the list).
+        public static bool RangeFromTable = true;
+
         public float[] Render(int index, float maxSeconds = 12)
         {
             int e = Entry(_sounds, index);
@@ -144,7 +154,7 @@ namespace PokeModelExporter.Ctr
             if (detailType != 0x2203) return null;
             var seq = SequenceOf(index, out var banks, out int start);
             if (seq == null) return null;
-            var mix = new Mixer(this, banks, maxSeconds);
+            var mix = new Mixer(this, banks, maxSeconds, index);
             mix.Run(seq, start);
             return mix.Output();
         }
@@ -162,6 +172,20 @@ namespace PokeModelExporter.Ctr
             start = I32(x + 8);
             var data = File(I32(e));
             return data != null ? Cseq.Read(data) : null;
+        }
+
+        // A Pokemon voice (Sound::PlayVoice): a sequence and its own wave archive, both loose files of the voice GARC
+        // (CtrVoices). The voice player loads the two and plays the sequence on its program -> that archive's wave
+        // [code: code.bin 0x3b8f54 reads the two GARC entries]; the voice sequences are one note (key 60, velocity 127,
+        // the whole wave) after a main volume, some with bends / envelopes. Region = key 60, no own volume / envelope:
+        // our reading (the voice bank itself isn't traced).
+        public static float[] RenderVoice(byte[] cseq, byte[] cwar, float maxSeconds = 12)
+        {
+            var seq = cseq != null ? Cseq.Read(cseq) : null;
+            if (seq == null || cwar == null) return null;
+            var mix = new Mixer(null, Array.Empty<int>(), maxSeconds) { Voice = program => Wave.FromWarc(cwar, program) ?? Wave.FromWarc(cwar, 0) };
+            mix.Run(seq, 0);
+            return mix.Output();
         }
 
         float[] RenderWaveSound(int fileId, int detail)
@@ -229,10 +253,11 @@ namespace PokeModelExporter.Ctr
             int _length;
             float _tempo = 120, _timebase = 48, _mainVolume = 1;
             public int Unknown;
+            public Func<int, Wave> Voice; // a voice's program -> its wave (RenderVoice), instead of the banks
 
-            public Mixer(CtrSoundArchive arc, int[] banks, float maxSeconds)
+            public Mixer(CtrSoundArchive arc, int[] banks, float maxSeconds, int seed = 0)
             {
-                _arc = arc; _banks = banks; _maxSeconds = maxSeconds;
+                _arc = arc; _banks = banks; _maxSeconds = maxSeconds; _random = new Random(seed);
                 int n = (int)(maxSeconds * OutputRate);
                 _l = new float[n]; _r = new float[n];
             }
@@ -316,6 +341,16 @@ namespace PokeModelExporter.Ctr
                 if (c >= 0xA0 && c <= 0xA5)
                 {
                     t.LastSet = null;
+                    // A0 / A1 REPLACE the command's last argument (a random s16 min, max / a variable's u8 index) [data: every
+                    // `A0 C1 00 6C 00 7F` volume and `A0 C4 FF 81 00 7F` bend in the Z scenes' sounds parse only this way;
+                    // read as an extra after the argument, 11 of them played misread notes (silence)]
+                    if ((c == 0xA0 || c == 0xA1) && PrefixReplaces)
+                    {
+                        _prefix = c;
+                        try { Step(seq, t, tracks, time); }
+                        finally { _prefix = 0; }
+                        return;
+                    }
                     Step(seq, t, tracks, time);
                     if (c == 0xA0 || c == 0xA4) t.Pc += 4;
                     else if (c == 0xA1 || c == 0xA5) t.Pc += 1;
@@ -329,15 +364,15 @@ namespace PokeModelExporter.Ctr
                 if (c < 0x80)
                 {
                     int velocity = d[t.Pc++];
-                    int length = VarLen(d, ref t.Pc);
+                    int length = _prefix != 0 ? Replaced(d, t) : VarLen(d, ref t.Pc);
                     Note(t, c, velocity, length, time);
                     if (t.NoteWait) t.Wait = length;
                     return;
                 }
                 switch (c)
                 {
-                    case 0x80: t.Wait = VarLen(d, ref t.Pc); return;
-                    case 0x81: t.Program = VarLen(d, ref t.Pc); return;
+                    case 0x80: t.Wait = _prefix != 0 ? Math.Max(0, Replaced(d, t)) : VarLen(d, ref t.Pc); return;
+                    case 0x81: t.Program = _prefix != 0 ? Math.Max(0, Replaced(d, t)) : VarLen(d, ref t.Pc); return;
                     case 0x88:
                     {
                         int n = d[t.Pc]; int off = U24(d, t.Pc + 1); t.Pc += 4;
@@ -360,7 +395,9 @@ namespace PokeModelExporter.Ctr
                 }
                 if (c >= 0xB0 && c <= 0xDF)
                 {
-                    int v = d[t.Pc++];
+                    int v = _prefix != 0 ? Replaced(d, t) : d[t.Pc++];
+                    if (_prefix != 0 && (c == 0xC0 || c == 0xC1 || c == 0xC2 || c == 0xD5)) v = Math.Max(0, Math.Min(127, v));
+                    if (_prefix != 0 && c == 0xC4) v = Math.Max(-128, Math.Min(127, v)) & 0xFF;
                     switch (c)
                     {
                         case 0xB0: _timebase = Math.Max(1, v); break;
@@ -382,7 +419,9 @@ namespace PokeModelExporter.Ctr
                 }
                 if (c >= 0xE0 && c <= 0xE7)
                 {
-                    int v = (short)(d[t.Pc] << 8 | d[t.Pc + 1]); t.Pc += 2;
+                    int v;
+                    if (_prefix != 0) v = Replaced(d, t);
+                    else { v = (short)(d[t.Pc] << 8 | d[t.Pc + 1]); t.Pc += 2; }
                     if (c == 0xE1) _tempo = Math.Max(1, v);
                     return;
                 }
@@ -395,12 +434,28 @@ namespace PokeModelExporter.Ctr
             void End(Track t, double time)
             {
                 t.Done = true;
+                if (Voice != null) return; // a voice's one note plays its whole wave (its sequence ends at once: nothing to wait for)
                 foreach (var n in _notes)
-                    if (n.Track == t && n.Length == double.MaxValue) n.Length = Math.Max(0, time - n.Time);
+                    if (n.Track == t && n.Length == double.MaxValue && !(HeldAtOnce && time <= n.Time))
+                        n.Length = Math.Max(0, time - n.Time);
             }
 
             void Note(Track t, int key, int velocity, int lengthTicks, double time)
             {
+                if (Voice != null)
+                {
+                    var vw = Voice(t.Program);
+                    if (vw == null || vw.Samples.Length == 0) return;
+                    var vr = new Cbnk.Region { WaveIndex = 0 };
+                    _notes.Add(new Played
+                    {
+                        Track = t, Time = time, Key = key + t.Transpose, Velocity = velocity, Region = vr, Wave = vw,
+                        Length = lengthTicks > 0 ? lengthTicks * TickSeconds : double.MaxValue,
+                        Attack = t.Attack >= 0 ? t.Attack : vr.Attack, Decay = t.Decay >= 0 ? t.Decay : vr.Decay,
+                        Sustain = t.Sustain >= 0 ? t.Sustain : vr.Sustain, Release = t.Release >= 0 ? t.Release : vr.Release,
+                    });
+                    return;
+                }
                 foreach (int b in _banks)
                 {
                     var bank = _arc.Bank(b);
@@ -473,6 +528,19 @@ namespace PokeModelExporter.Ctr
                 return o;
             }
 
+            // A0 / A1's value for the command's last argument: a random one in [min, max] (the game draws one each time;
+            // ours from a generator seeded by the sound, so a render is the same every time) / a variable's (unknown: 0).
+            int _prefix;
+            readonly Random _random;
+            int Replaced(byte[] d, Track t)
+            {
+                if (_prefix == 0xA1) { t.Pc += 1; return 0; }
+                int min = (short)(d[t.Pc] << 8 | d[t.Pc + 1]), max = (short)(d[t.Pc + 2] << 8 | d[t.Pc + 3]);
+                t.Pc += 4;
+                if (max < min) (min, max) = (max, min);
+                return min + _random.Next(max - min + 1);
+            }
+
             static int VarLen(byte[] d, ref int p)
             {
                 int v = 0;
@@ -481,6 +549,64 @@ namespace PokeModelExporter.Ctr
             }
 
             static int U24(byte[] d, int p) => d[p] << 16 | d[p + 1] << 8 | d[p + 2]; // big-endian in the data
+        }
+    }
+
+    // Ultra Sun/Moon's Pokemon voices: the GARC a/0/7/3 (the voice player's archive 0x49) holds loose CSEQ sequences and
+    // CWAR wave archives. A voice id (Sound::PlayVoice(slot, VoiceID)) is (wave archive entry << 16 | sequence entry):
+    // the battle script command 112 names one directly (10,000,000 Volt Thunderbolt's cap Pikachu lines 0x11320086 ...),
+    // the cry of a species comes from code.bin's table (Sound::PlayVoice(slot, MonsNo, form, VoiceType): 0x5D45E8, 20
+    // bytes per species number: the forms' first row - 1, then the voice ids of the four voice types; a form > 0 reads row
+    // (that value + form - 1)) [code: code.bin 0x3be190].
+    public sealed class CtrVoices : IDisposable
+    {
+        readonly GarcFile _garc;
+        readonly byte[] _code;
+        const int CodeBase = 0x100000, Table = 0x5D45E8, Rows = 0x42B;
+
+        public CtrVoices(string romFs, byte[] codeBin = null)
+        {
+            string path = Path.Combine(romFs, "a", "0", "7", "3");
+            if (!System.IO.File.Exists(path)) throw new FileNotFoundException("no voice archive", path);
+            _garc = new GarcFile(path);
+            // (the version we know: Bulbasaur's row)
+            if (codeBin != null && codeBin.Length > Table - CodeBase + 20 * Rows && BitConverter.ToUInt32(codeBin, Table - CodeBase + 20 + 4) == 0x11100000) _code = codeBin;
+        }
+
+        public void Dispose() => _garc.Dispose();
+
+        public static bool IsVoiceId(int id) => (uint)id >= 0x01000000;
+
+        // A species' voice id (type 0-3; the battle's cry is type 1) from the game's table, 0 when unknown.
+        public int VoiceOf(int monsNo, int form, int type)
+        {
+            if (_code == null || monsNo <= 0 || monsNo >= Rows || type < 0 || type > 3) return 0;
+            int row = monsNo;
+            if (form > 0)
+            {
+                int first = BitConverter.ToInt32(_code, Table - CodeBase + 20 * monsNo);
+                if (first != 0) row = first + form - 1;
+            }
+            if (row >= Rows) return 0;
+            return BitConverter.ToInt32(_code, Table - CodeBase + 20 * row + 4 + 4 * type);
+        }
+
+        // A voice id rendered (stereo interleaved at CtrSoundArchive.OutputRate), null when it can't be.
+        public float[] Render(int id)
+        {
+            int seq = id & 0xFFFF, warc = id >> 16 & 0xFFFF;
+            if (seq >= _garc.Count || warc >= _garc.Count) return null;
+            byte[] s, w;
+            lock (_garc) { s = _garc.Read(seq); w = _garc.Read(warc); }
+            return CtrSoundArchive.RenderVoice(s, w);
+        }
+
+        // The sequence's label (PV025_BT ...), for the research CLI.
+        public string Label(int id)
+        {
+            byte[] s;
+            lock (_garc) s = _garc.Read(id & 0xFFFF);
+            return s != null ? Cseq.Read(s)?.Label : null;
         }
     }
 
@@ -567,7 +693,10 @@ namespace PokeModelExporter.Ctr
                 {
                     int n = I32(body);
                     int refs = body + 4 + ((n + 3) & ~3);
-                    for (int i = 0; i < n; i++) if (value <= _d[body + 4 + i]) return Target(refs, i);
+                    // (the references' offsets count from the table's start, as a direct table's from itself [data: bank 429,
+                    // Mimikyu's SE_W164: from the list they land on the velocity reference itself and no note played])
+                    for (int i = 0; i < n; i++)
+                        if (value <= _d[body + 4 + i]) return CtrSoundArchive.RangeFromTable ? TargetFrom(refs, i, body) : Target(refs, i);
                     return -1;
                 }
                 case 0x6002:
@@ -582,6 +711,13 @@ namespace PokeModelExporter.Ctr
 
         // Entry i of a reference list at `at` (offsets relative to the list's start; a direct region is a list of one
         // whose offset is relative to itself, the same thing).
+        int TargetFrom(int list, int i, int origin)
+        {
+            int type = U16(list + 8 * i);
+            if (type == 0) return -1;
+            return origin + I32(list + 8 * i + 4);
+        }
+
         int Target(int at, int i)
         {
             int type = U16(at + 8 * i);

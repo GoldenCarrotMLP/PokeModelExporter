@@ -31,9 +31,20 @@ namespace PokeModelExporter.Formats
         byte[] _data;
         Dictionary<int, string> _fragmentPrograms, _vertexPrograms;
         Dictionary<int, VfxbShaderReflection> _reflections;
+        Dictionary<(int, int), byte[]> _constants;
+
+        // A variation's compiler constants for a stage (slot 1 vertex, 5 fragment): the constant buffer the shader compiler
+        // fills (the hardware's c1), the code record's data section's last 0x100 bytes. The NV text's `program.local[n]`
+        // (`PARAM c[]`) are its float4s from 0 (checked against Ryujinx's translation of the binaries in the emulator's
+        // dumps: Scarlet/Violet's dither table {0, 2, 3, 1}). Null when absent.
+        public byte[] CompilerConstants(int variation, int slot)
+        {
+            Programs();
+            return _constants.TryGetValue((variation, slot), out var c) ? c : null;
+        }
 
         // A shader variation's compiled fragment program as NV assembly text (GRSN = BNSH: variation i -> program
-        // (+0x10) -> fragment code record (program slot 5) -> info (+0x8) -> text at info + 0x878), null when absent.
+        // (+0x10) -> fragment code record (program slot 5) -> info (+0x8) -> text at info + 0x878; Sword/Shield's + 0x848), null when absent.
         // The programs are the ground truth for what an emitter's shader does (Research/shaders.py reads the same).
         public string FragmentProgram(int variation)
         {
@@ -64,6 +75,7 @@ namespace PokeModelExporter.Formats
             _fragmentPrograms = new Dictionary<int, string>();
             _vertexPrograms = new Dictionary<int, string>();
             _reflections = new Dictionary<int, VfxbShaderReflection>();
+            _constants = new Dictionary<(int, int), byte[]>();
             try { ReadPrograms(); } catch (Exception) { } // a file without (readable) shaders: no programs
         }
 
@@ -86,8 +98,18 @@ namespace PokeModelExporter.Formats
                     long code = BitConverter.ToInt64(d, (int)(k + program + 8 * slot));
                     if (code == 0) continue;
                     long info = BitConverter.ToInt64(d, (int)(k + code + 8));
+                    long data = BitConverter.ToInt64(d, (int)(k + code + 0x10));
+                    int dataSize = BitConverter.ToInt32(d, (int)(k + code + 0x18));
+                    if (dataSize >= 0x100 && k + data + dataSize <= d.Length)
+                    {
+                        var c1 = new byte[0x100];
+                        Array.Copy(d, (int)(k + data + dataSize - 0x100), c1, 0, 0x100);
+                        _constants[(v, slot)] = c1;
+                    }
+                    // Scarlet/Violet's BNSH keeps the text at info + 0x878, Sword/Shield's older one at + 0x848.
                     int text = (int)(k + info + 0x878);
-                    if (text + 4 > d.Length || Encoding.ASCII.GetString(d, text, 4) != "!!NV") continue;
+                    if (text + 4 > d.Length || Encoding.ASCII.GetString(d, text, 4) != "!!NV") text = (int)(k + info + 0x848);
+                    if (text < 0 || text + 4 > d.Length || Encoding.ASCII.GetString(d, text, 4) != "!!NV") continue;
                     int end = Array.IndexOf(d, (byte)0, text);
                     into[v] = Encoding.ASCII.GetString(d, text, (end < 0 ? d.Length : end) - text);
                 }
@@ -161,11 +183,66 @@ namespace PokeModelExporter.Formats
                 if (s.Magic == "ESTA") file.ReadSets(data, s);
                 else if (s.Magic == "GRTF") file.ReadTextures(data, s);
                 else if (s.Magic == "G3PR") file.Primitives = BfresPrimitives.ReadSection(data, s.Pos);
+                else if (s.Magic == "PRMA" && ReadVolumePrimitives) file.ReadPrma(data, s);
                 if (s.Next == uint.MaxValue) break;
                 pos += (int)s.Next;
             }
             return file;
         }
+
+        // The PRMA section's meshes: the "volume" primitives an emitter of shape 15 is born on (Sword/Shield's Max Steelspike crack
+        // line, eg774_df_steelpillar: id 0xA3761468, 41 points running 403 -> 0 cm along z), apart from G3PR's drawn ones. Each
+        // child PRIM (binary at +Binary): u64 id; 6 x (u32 format, u32 components) for position, normal, -, colour, uv, -
+        // (format 0x29 = 4 floats a vertex); +0x38 u32 index count; +0x3C 6 x u32 offsets from the binary (position, normal,
+        // -, colour, uv, then the u32 indices), 0 = absent; each array padded to 0x40 with 0xCC [data: inspection, z86]. The
+        // vertex count is the largest index + 1. Named by the id as hex ("00000000A3761468", what the converter writes for
+        // an id G3PR doesn't have). Off: PRMA left unread, as before (VfxbFile.ReadVolumePrimitives = false).
+        public static bool ReadVolumePrimitives = true;
+        public Dictionary<ulong, BfresPrimitives.Primitive> VolumePrimitives = new Dictionary<ulong, BfresPrimitives.Primitive>();
+
+        void ReadPrma(byte[] data, Section prma)
+        {
+            if (prma.Children == uint.MaxValue) return;
+            int pos = prma.Pos + (int)prma.Children;
+            for (int i = 0; i < Math.Max(1, prma.ChildCount) && pos + 0x20 <= data.Length; i++)
+            {
+                var s = new Section(data, pos);
+                if (s.Magic != "PRIM" || s.Binary == uint.MaxValue) break;
+                try
+                {
+                    int b = s.Pos + (int)s.Binary;
+                    ulong id = BitConverter.ToUInt64(data, b);
+                    int indexCount = BitConverter.ToInt32(data, b + 0x38);
+                    int posAt = BitConverter.ToInt32(data, b + 0x3C), uvAt = BitConverter.ToInt32(data, b + 0x4C), indexAt = BitConverter.ToInt32(data, b + 0x50);
+                    int posFormat = BitConverter.ToInt32(data, b + 0x08);
+                    if (posAt > 0 && indexAt > 0 && indexCount > 0 && posFormat == 0x29 && b + indexAt + indexCount * 4 <= data.Length)
+                    {
+                        var indices = new int[indexCount];
+                        int vertices = 0;
+                        for (int k = 0; k < indexCount; k++) { indices[k] = BitConverter.ToInt32(data, b + indexAt + 4 * k); vertices = Math.Max(vertices, indices[k] + 1); }
+                        int room = ((indexAt > posAt ? indexAt : data.Length - b) - posAt) / 16;
+                        if (vertices > 0 && vertices <= room)
+                        {
+                            var p = new BfresPrimitives.Primitive { Name = id.ToString("X16"), Positions = new System.Numerics.Vector3[vertices], Indices = indices };
+                            for (int v = 0; v < vertices; v++)
+                                p.Positions[v] = new System.Numerics.Vector3(BitConverter.ToSingle(data, b + posAt + 16 * v), BitConverter.ToSingle(data, b + posAt + 16 * v + 4), BitConverter.ToSingle(data, b + posAt + 16 * v + 8));
+                            if (uvAt > 0 && BitConverter.ToInt32(data, b + 0x28) == 0x29)
+                            {
+                                p.Uv0 = new System.Numerics.Vector2[vertices];
+                                for (int v = 0; v < vertices; v++) p.Uv0[v] = new System.Numerics.Vector2(BitConverter.ToSingle(data, b + uvAt + 16 * v), BitConverter.ToSingle(data, b + uvAt + 16 * v + 4));
+                            }
+                            VolumePrimitives[id] = p;
+                        }
+                    }
+                }
+                catch (ArgumentOutOfRangeException) { }
+                if (s.Next == uint.MaxValue) break;
+                pos += (int)s.Next;
+            }
+        }
+
+        // An emitter's shape-15 primitive: G3PR's when it has the id, else PRMA's.
+        public bool TryVolumePrimitive(ulong id, out BfresPrimitives.Primitive p) => Primitives.TryGetValue(id, out p) || VolumePrimitives.TryGetValue(id, out p);
 
         void ReadSets(byte[] data, Section esta)
         {
@@ -205,6 +282,9 @@ namespace PokeModelExporter.Formats
                             var floats = new float[(end - start) / 4];
                             for (int i = 0; i < floats.Length; i++) floats[i] = BitConverter.ToSingle(data, start + 4 * i);
                             emitter.AttributeData[attr.Magic] = floats;
+                            var raw = new byte[end - start];
+                            Array.Copy(data, start, raw, 0, raw.Length);
+                            emitter.AttributeRaw[attr.Magic] = raw;
                         }
                     }
                     if (attr.Next == uint.MaxValue) break;
@@ -316,6 +396,9 @@ namespace PokeModelExporter.Formats
         public List<string> Attributes = new List<string>();
         // Raw attribute payloads as floats (CSDP = the custom shader's per-emitter parameters, read by its fragment program).
         public Dictionary<string, float[]> AttributeData = new Dictionary<string, float[]>();
+        // The same payloads as stored (never rescaled: the converter's unit changes touch AttributeData only). Sword/Shield's
+        // field blocks (FRND, FRN1, FMAG, FSPN, FCOL, FCOV, FPAD, FCLN, FCSF) go to the runtime as they are ("swshFields").
+        public Dictionary<string, byte[]> AttributeRaw = new Dictionary<string, byte[]>();
 
         // EmitterStatic
         public uint[] StaticFlags = new uint[4]; // EmitterStatic +0 (vertex programs read buf6[80]: per-texture UV options)
@@ -335,6 +418,7 @@ namespace PokeModelExporter.Formats
         // white "oya" squares, Mega Drain's gp; every other emitter has 1).
         public bool Draw = true;
         public byte SortType, CalcType, FollowType;
+        public uint DrawPath; // (z88) EmitterInfo: the draw path (the render pass the game draws this emitter in), after the random seed
         public bool FadeOnEmitEnd, AlphaFadeOnFade, ScaleFadeOnFade, AlphaFadeIn, ScaleFadeIn;
         public int AlphaFadeTime, FadeInTime;
         public float[] Translate = new float[3], TranslateRandom = new float[3], Rotate = new float[3], RotateRandom = new float[3], Scale = new float[3];
@@ -354,10 +438,15 @@ namespace PokeModelExporter.Formats
         public float[] EmissionGravityDir = new float[3];
 
         // Shape
-        public byte VolumeType, ArcType;
+        public byte VolumeType, ArcType, VolumeAxis;
+        public byte SphereDivIndex, SphereDiv64Index; // (z85) 0x83c / 0x83d: the equal-division sphere's table index (volume 5 / 6)
+        public bool SweepRandomStart;
         public float SweepLongitude, SweepLatitude, SweepStart, CaliberRatio, LineCenter, LineLength;
         public float[] VolumeRadius = new float[3], VolumeFormScale = new float[3];
         public int CircleDivisions;
+        // (z88) 0x884 / 0x888 / 0x88c: the share of a circle's divisions an emission may leave out (%), a divided line's own division
+        // count and its random. How the divisions are emitted over is the emit type they share with volume 15 (VolumePrimitiveEmitType).
+        public int CircleDivisionRandom, LineDivisions, LineDivisionRandom;
 
         // Render state
         public bool BlendEnabled, DepthTest, DepthWrite, AlphaTest;
@@ -371,9 +460,15 @@ namespace PokeModelExporter.Formats
         // ParticleData
         public bool InfiniteLife;
         public byte BillboardType, RotationType, OffsetType;
+        // (z88) ParticleData +5..+10: a random turning direction per axis, and whether the particle turns about each axis at all (the
+        // rotation values stay in the record when an axis is switched off: Blood Moon's cloud puffs carry a random Z turn they never do)
+        public bool[] RotateDirRandom = new bool[3], RotateAxis = { true, true, true };
         public int Life, LifeRandom;
         public float MomentumRandom;
         public ulong PrimitiveId, PrimitiveExId;
+        public uint RandomSeed;
+        public float[] EmitDistance = new float[5];
+        public int VolumePrimitiveEmitType; public ulong VolumePrimitiveId = ulong.MaxValue;
 
         // Combiner
         public byte ColorCombiner, AlphaCombiner, Texture1ColorBlend, Texture2ColorBlend, PrimitiveColorBlend,
@@ -460,7 +555,7 @@ namespace PokeModelExporter.Formats
             e.Draw = r.U8() != 0; e.SortType = r.U8(); e.CalcType = r.U8(); e.FollowType = r.U8();
             e.FadeOnEmitEnd = r.U8() != 0; e.AlphaFadeOnFade = r.U8() != 0; e.ScaleFadeOnFade = r.U8() != 0; r.U8();
             r.U8(); r.U8(); r.U8(); e.AlphaFadeIn = r.U8() != 0; e.ScaleFadeIn = r.U8() != 0; r.Skip(3);
-            r.Skip(8); // random seed, draw path
+            e.RandomSeed = (uint)r.I32(); e.DrawPath = (uint)r.I32(); // random seed (0 = a new one each time), draw path
             e.AlphaFadeTime = r.I32(); e.FadeInTime = r.I32();
             e.Translate = r.Floats(3); e.TranslateRandom = r.Floats(3);
             e.Rotate = r.Floats(3); e.RotateRandom = r.Floats(3);
@@ -478,17 +573,22 @@ namespace PokeModelExporter.Formats
             // Emission
             e.OneTime = r.U8() != 0; e.WorldGravity = r.U8() != 0; e.EmitByDistance = r.U8() != 0; r.U8();
             e.EmitStart = r.I32(); e.EmitTiming = r.I32(); e.EmitDuration = r.I32();
-            e.Rate = r.F32(); e.RateRandom = r.F32(); e.Interval = r.I32(); e.IntervalRandom = r.F32();
+            // rate_random and interval_random are integers (a percentage, a frame count): read from the game's code (the
+            // research fork, 2026-11-18). As floats they came out as denormals (a few e-45), i.e. 0.
+            e.Rate = r.F32(); e.RateRandom = r.I32(); e.Interval = r.I32(); e.IntervalRandom = r.I32();
             e.PositionRandom = r.F32(); e.EmissionGravityScale = r.F32(); e.EmissionGravityDir = r.Floats(3);
-            r.Skip(4 * 5); // emit by distance
+            e.EmitDistance = r.Floats(5); // emit by distance: (unit, max a frame, min, margin, particle limit as an int?) - read for research
 
             // Shape
-            e.VolumeType = r.U8(); r.U8(); e.ArcType = r.U8(); r.Skip(5);
+            // 0x838 volume type, 0x839 a random sweep start, 0x83a the arc type, 0x83e the axis a sphere's cap opens about
+            // (0 +X, 1 -X, 2 +Y, 3 -Y, 4 +Z, 5 -Z; read from the game's FillSphere, the research fork 2026-11-18).
+            e.VolumeType = r.U8(); e.SweepRandomStart = r.U8() != 0; e.ArcType = r.U8(); r.Skip(1); e.SphereDivIndex = r.U8(); e.SphereDiv64Index = r.U8(); e.VolumeAxis = r.U8(); r.Skip(1);
             e.SweepLongitude = r.F32(); e.SweepLatitude = r.F32(); e.SweepStart = r.F32(); r.F32();
             e.CaliberRatio = r.F32(); e.LineCenter = r.F32(); e.LineLength = r.F32();
             e.VolumeRadius = r.Floats(3); e.VolumeFormScale = r.Floats(3);
-            r.Skip(4 + 8); // primitive emit type, primitive index
-            e.CircleDivisions = r.I32(); r.Skip(12);
+            // Volume 15 emits from a primitive's vertices: how (0 in order, 1 random, 2 by index list) and which one.
+            e.VolumePrimitiveEmitType = r.I32(); e.VolumePrimitiveId = r.U64();
+            e.CircleDivisions = r.I32(); e.CircleDivisionRandom = r.I32(); e.LineDivisions = r.I32(); e.LineDivisionRandom = r.I32();
             r.Skip(8);
 
             // Render state
@@ -500,7 +600,9 @@ namespace PokeModelExporter.Formats
             // ParticleData
             e.ParticleDataOffset = r.Pos - start;
             e.InfiniteLife = r.U8() != 0; r.U8(); e.BillboardType = r.U8(); e.RotationType = r.U8(); e.OffsetType = r.U8();
-            r.Skip(11);
+            for (int i = 0; i < 3; i++) e.RotateDirRandom[i] = r.U8() != 0;
+            for (int i = 0; i < 3; i++) e.RotateAxis[i] = r.U8() != 0;
+            r.Skip(5);
             e.Life = r.I32(); e.LifeRandom = r.I32(); e.MomentumRandom = r.F32(); r.Skip(4);
             e.PrimitiveId = r.U64(); e.PrimitiveExId = r.U64();
             r.Skip(12 + 4 * 5); // loop flags, loop rates
@@ -538,7 +640,8 @@ namespace PokeModelExporter.Formats
             for (int i = 0; i < 3; i++)
             {
                 var s = new VfxbSampler { TextureId = r.U64(), WrapU = r.U8(), WrapV = r.U8(), Filter = r.U8() };
-                r.Skip(1 + 8 + 4 + 8);
+                s.Rest = new byte[21];
+                for (int k = 0; k < 21; k++) s.Rest[k] = r.U8();
                 e.Samplers[i] = s;
             }
             for (int i = 0; i < 3; i++)
@@ -602,6 +705,7 @@ namespace PokeModelExporter.Formats
     {
         public ulong TextureId; // ulong.MaxValue = unused
         public byte WrapU, WrapV, Filter; // wrap: 0 mirror, 1 repeat, 2 clamp, 3 mirror once
+        public byte[] Rest; // the 21 bytes after the filter (a flag, then the mip settings: not decoded yet)
         public bool Used => TextureId != ulong.MaxValue;
     }
 

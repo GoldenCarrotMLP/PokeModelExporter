@@ -76,7 +76,24 @@ namespace PokeModelExporter.Scarlet
                 var baseTex = View("BaseColorMap", baseFile, false).Tex;
                 var mask = View("LayerMaskMap", maskFile, false).Tex;
 
-                if (mask != null && HasLayers(mat))
+                // Scarlet/Violet Pokemon materials as the game has them (RawLayers): the base map itself as the colour texture,
+                // its layer mask and the layers' parameters left to the engine shader (SvPokemon composes colour and glow per
+                // pixel with the game's own layer formula, RawLayers' note); nothing baked. Only the game shaders SvPokemon /
+                // SvGlass draw (RawShaders); the rest (Legends Z-A's IkCharacter, FresnelEffect...) keep their bake.
+                bool raw = engineMaps && RawLayers && Array.IndexOf(RawShaders, mat.Shader) >= 0;
+                if (raw)
+                {
+                    // (the mark SvMaterials reads: this material's colour and glow are the engine shader's to compose)
+                    mat.ShaderOptions["PokeSimRaw"] = "True";
+                    if (baseTex != null)
+                    {
+                        string name = NameOf(baseFile);
+                        if (!result.Textures.ContainsKey(name)) result.Textures[name] = Png.Encode(baseTex.Rgba, baseTex.Width, baseTex.Height);
+                        map.BaseColorTexture = name;
+                    }
+                    else map.BaseColorTexture = null;
+                }
+                else if (mask != null && HasLayers(mat))
                 {
                     // Layer 5 (eye highlight) has no channel in the 4-channel layer mask; its mask is the
                     // sibling *_msk texture (eye_lym -> eye_msk), used when the material enables a highlight.
@@ -85,7 +102,7 @@ namespace PokeModelExporter.Scarlet
                         highlight = View("LayerMaskMap", maskFile.Replace("_lym", "_msk"), false).Tex;
                     int w = mask.Width, h = mask.Height;
                     if (baseSize && baseTex != null && baseTex.Width * baseTex.Height > w * h) { w = baseTex.Width; h = baseTex.Height; }
-                    var (color, emission) = BakeLayers(mat, baseTex, mask, highlight, w, h);
+                    var (color, emission) = BakeLayers(mat, baseTex, mask, highlight, w, h, engineMaps ? PokemonDarkPaint : EffectDarkPaint);
                     string colorName = mat.Name + "_color.png";
                     result.Textures[colorName] = Png.Encode(color, w, h);
                     map.BaseColorTexture = colorName;
@@ -112,7 +129,10 @@ namespace PokeModelExporter.Scarlet
                     if (n != null) result.Textures[map.NormalTexture = name] = Png.Encode(n.Rgba, n.Width, n.Height);
                     else map.NormalTexture = null;
                 }
-                if (engineMaps) AddEngineMaps(mat, map, View, result, layered: mask != null && HasLayers(mat));
+                if (engineMaps) AddEngineMaps(mat, map, View, result, layered: mask != null && HasLayers(mat), raw: raw);
+                // (z54) A move's effect model (Effect shader): its layer textures 1 / 2 as engine maps, for PokeSim's SvFxModel shader,
+                // which combines them as the game's program does (Withdraw's shell: two blur bands swept over it by its UV tracks).
+                if (!engineMaps && !baseSize && mat.Shader == "Effect") AddEffectLayers(mat, map, View, result);
                 if (unfoldAll)
                     foreach (var kv in mat.Textures)
                     {
@@ -124,17 +144,52 @@ namespace PokeModelExporter.Scarlet
             return result;
         }
 
-        static void AddEngineMaps(MaterialData m, MaterialMapping map, Func<string, string, bool, (Bntx.Texture Tex, string Name)> view, Result result, bool layered)
+        static void AddEffectLayers(MaterialData m, MaterialMapping map, Func<string, string, bool, (Bntx.Texture Tex, string Name)> view, Result result)
         {
-            void Add(string slot, bool normal = false)
+            foreach (var slot in new[] { "BaseColorMap1", "BaseColorMap2" })
             {
-                if (!m.Textures.TryGetValue(slot, out var file) || !IsEnabled(m, slot)) return;
+                if (!m.Textures.TryGetValue(slot, out var file) || !IsEnabled(m, slot)) continue;
+                var (t, name) = view(slot, file, false);
+                if (t == null) continue;
+                string mapKey = "map_" + name;
+                if (!result.Textures.ContainsKey(mapKey)) result.Textures[mapKey] = Png.Encode(t.Rgba, t.Width, t.Height);
+                map.Maps[slot] = mapKey;
+            }
+        }
+
+        static void AddEngineMaps(MaterialData m, MaterialMapping map, Func<string, string, bool, (Bntx.Texture Tex, string Name)> view, Result result, bool layered, bool raw = false)
+        {
+            void Add(string slot, bool normal = false, string file = null, string key = null)
+            {
+                if (file == null && (!m.Textures.TryGetValue(slot, out file) || !IsEnabled(m, slot))) return;
                 var (t, name) = view(slot, file, normal);
                 if (t == null) return;
                 // Own key, never shared with a glTF slot's copy of the same file (those may be read as sRGB).
-                string key = "map_" + name;
-                if (!result.Textures.ContainsKey(key)) result.Textures[key] = Png.Encode(t.Rgba, t.Width, t.Height);
-                map.Maps[slot] = key;
+                string mapKey = "map_" + name;
+                if (!result.Textures.ContainsKey(mapKey)) result.Textures[mapKey] = Png.Encode(t.Rgba, t.Width, t.Height);
+                map.Maps[key ?? slot] = mapKey;
+            }
+            if (raw)
+            {
+                // The raw path (RawLayers): every layered material's mask, the eye highlight's mask (layer 5: the material's
+                // HighlightMaskMap, else the layer mask's *_msk sibling) and the glow map of EnableEmissionColorMap (sRGB data).
+                if (layered) Add("LayerMaskMap");
+                if (HasHighlight(m))
+                {
+                    if (m.Textures.ContainsKey("HighlightMaskMap")) Add("HighlightMaskMap");
+                    else if (m.Textures.TryGetValue("LayerMaskMap", out var lym) && lym.Contains("_lym")) Add("LayerMaskMap", file: lym.Replace("_lym", "_msk"), key: "HighlightMaskMap");
+                }
+                if (m.ShaderOptions.TryGetValue("EnableEmissionColorMap", out var em) && em == "True") Add("EmissionColorMap");
+                // (svm2) layer 5 of a body material (NumMaterialLayer 6, no eye highlight): its own mask OpacityMap1 (R), at its own
+                // UV set (UVIndexLayer5) x UVScaleOffset5 (Slugma's / Magcargo's lava, Incineroar's belt core, Cutiefly's...).
+                if (Layer5 && HasLayer5(m)) Add("OpacityMap1");
+                // (svm2) the Iron Paradoxes' inner light (InsideEmissionParallax, 9 materials): its lattice of lights (the shared
+                // particle mask) and the depth map that pushes it inside the surface (InsideEmissionParallax's note in SvPokemon).
+                if (Layer5 && m.Shader == "InsideEmissionParallax")
+                {
+                    Add("InsideEmissionParallaxIntensityMap");
+                    Add("ParallaxMap");
+                }
             }
             Add("SSSMaskMap");
             Add("DisplacementMap");
@@ -144,6 +199,16 @@ namespace PokeModelExporter.Scarlet
             if (map.Unlit && layered) Add("BaseColorMap");
             // Flames mix their layers at runtime; eyes pick metallic / roughness per layer (sclera vs iris).
             if (layered && (map.Unlit || m.Shader == "EyeClearCoat")) Add("LayerMaskMap");
+            // Texture eyelids (EyeClearCoat with EyelidType Upper / All, 71 models; Decidueye's are real pictures, Clefairy's and
+            // Lycanroc-Midnight's blank 16 x 16 ones, their lids being bones):
+            // the lids are pictures slid over the eye by the clips' UV offsets (UVScaleOffset2 the upper lid and its shadow
+            // mask, UVScaleOffset4 the lower lid), tinted by BaseColorLayer7 / 8, the shadow by BaseColorLayer6.
+            if (m.Shader == "EyeClearCoat" && m.ShaderOptions.TryGetValue("EyelidType", out var lids) && (lids == "Upper" || lids == "All"))
+            {
+                Add("UpperEyelidColorMap");
+                Add("EyelidShadowMaskMap");
+                if (lids == "All") Add("LowerEyelidColorMap");
+            }
         }
 
         // A texture slot counts unless its Enable<slot> option is "False" (EnableNormalMap1, EnableDisplacementMap...).
@@ -259,6 +324,65 @@ namespace PokeModelExporter.Scarlet
             return new Bntx.Texture { Width = W, Height = H, Format = t.Format, Rgba = rgba, Channels = t.Channels };
         }
 
+        // A glowing layer is light, not paint (its glow taken from the base map, not multiplied by the paint: BakeLayers),
+        // when it is painted black (under EffectDarkPaint, as always) or dark (under DarkPaint) with a glow at least twice its
+        // paint (IsLight; brightest channels). The glowing layers' paints over Scarlet/Violet's models fall in a big group at 0
+        // (1,199 layers), a sparse tail to 0.133 whose strong glows are 3.7 to 43 x their paint (Necrozma-Dawn-Wings' eyes
+        // and chest 0.023 / 1, Dusk Mane's eyes 0.043, Murkrow 0.084, Golurk 0.089, Regice 0.127, Garganacl 0.133) and a
+        // continuous spread from 0.17 up; dark layers that glow less than their paint (Arceus' grey body, 0.144 with 0.04)
+        // stay paint. Until 2026-11-21 (ImporterVersion 36) only the black ones counted and the tail's glow was put out
+        // (Necrozma-Dawn-Wings' pink eyes drew black: paint 0.023 x glow 1 = 5 / 255). SvMaterials / ModelEyeGlow use the
+        // same rule. Pokemon only (Bake's engineMaps): move-effect models, props and trainers keep the black rule, their
+        // output as reviewed.
+        public const float DarkPaint = 0.15f, EffectDarkPaint = 0.02f;
+        // (shader InsideEmissionParallax: its glow is a light seen through the dark surface by parallax (the Iron Paradoxes:
+        // Hands, Moth, Thorns, Boulder, Valiant), which we don't draw; read as light it painted the whole layer flat orange /
+        // yellow / green [render, wave 27]: those keep the black rule)
+        public static bool IsLight(float paint, float glow, float darkPaint, string shader = null) => paint < EffectDarkPaint || paint < darkPaint && glow > 2 * paint && shader != "InsideEmissionParallax";
+        // The bound Pokemon are baked with (a host may set EffectDarkPaint to convert as before; it is then part of its cache stamp).
+        public static float PokemonDarkPaint = DarkPaint;
+
+        // Pokemon materials unbaked (Bake's engineMaps): the colour texture is the base map as the game stores it, and the layer
+        // mask, the highlight mask and the glow map ship beside it as engine maps, for a shader that evaluates Scarlet/Violet's
+        // layered material per pixel. The game's formula, read from its own shader programs (Ryujinx's dumps of Violet:
+        // standard.bnsh variations 1170 and 991, eye.bnsh 80 / 96, sss.bnsh 248; the variations' options decoded from the
+        // .trsha files):
+        //   m_i = LayerMaskMap channel i x LayerMaskScale_i (R, G, B, A = layers 1-4), base = saturate(1 - sum m_i)
+        //   a "Mix" chain over (base, X_0), (m_1, X_1) .. (m_4, X_4): v = base x X_0, w = base; per layer v = lerp(v, X_i, m_i),
+        //   w = lerp(w, 1, m_i); result v / w
+        //   colour: X_0 = BaseColorMap x k_0, X_i = BaseColorMap x BaseColorLayer_i x k_i (in linear: the base maps are sRGB)
+        //   glow:   X_0 = EmissionColor x EmissionIntensity (x EmissionColorMap), X_i = EmissionColorLayer_i x EmissionIntensityLayer_i
+        //   k_i = max(0, 1 - the layer's intensity) where the material lerps colour to glow (EnableLerpBaseColorEmission on the
+        //   shaders that have the option, always on Eye and SSS, which have none), else 1
+        //   the glow is added after lighting and ambient occlusion, unscaled (HDR). The paint never multiplies the glow.
+        // Off: the bake below (glow x paint in 8-bit sRGB, with the dark-paint rule); part of the host's cache stamp.
+        public static bool RawLayers = true;
+        // Legends Z-A's IkCharacter with EnableLerpBaseColorEmission, baked with the layer formula above instead of "glow x
+        // paint": each layer's colour x k_i (1 - its glow intensity) and its glow added as it is, never darkened by the paint.
+        // Xerneas' battle antlers (horninc_a / _b, shown by its battle clips, Active Mode) are navy layers with an orange / red /
+        // purple / blue glow of intensity 1: x the navy paint they baked dark. 0 = the bake as before; 1 = layers 1-4 by the
+        // formula, the base as before; 2 = the base too (X_0: EmissionColor x EmissionIntensity, colour x (1 - EmissionIntensity)).
+        // The IkCharacter program itself is not dumped: the formula is Scarlet/Violet's (the same option names). Part of the
+        // host's cache stamp (GameModels).
+        public static int IkLayerGlow = 1;
+        // The game shaders the raw path covers: those PokeSim's SvPokemon (lit, layered, eyes, flames, gas) and SvGlass (the
+        // Transparent shader) evaluate. FresnelEffect, IkCharacter and IkCharacterTransparent (Legends Z-A) keep the bake.
+        public static readonly string[] RawShaders = { "Standard", "SSS", "Eye", "EyeClearCoat", "Iridescence", "Fabric", "FresnelBlend",
+            "InsideEmissionParallax", "SSSEffect", "Transparent", "Unlit", "NonDirectional" };
+
+        // (svm2) Layer 5 of a 6-layer body material, read from Violet's own program (standard.bnsh variation 1521, decompiled with
+        // Ryujinx.ShaderTools from the .bnsh's own code): after the Mix of layers 1-4 (and its v / w),
+        //   m_5 = OpacityMap1.r at UV set UVIndexLayer5 x UVScaleOffset5 (as (uv - offset) x scale), x LayerMaskScale5
+        //   colour = lerp(colour, BaseColorLayer5 x max(0, 1 - EmissionIntensityLayer5), m_5)   (no base map in it)
+        //   glow   = lerp(glow, EmissionColorLayer5 x EmissionIntensityLayer5, m_5)
+        //   roughness / metallic = lerp(.., RoughnessLayer5 / MetallicLayer5, m_5)
+        // Off: no OpacityMap1 / inside-emission maps and no UV indices in the export, as before (ImporterVersion 37's output). On
+        // since ImporterVersion 38; the drawing has its own switches (Unity: POKESIM_SV_LAYER5=before ...).
+        public static bool Layer5 = true;
+        public static bool HasLayer5(MaterialData m) =>
+            m.Textures.ContainsKey("OpacityMap1") && !HasHighlight(m) && m.ShaderOptions.TryGetValue("NumMaterialLayer", out var n) && n == "6"
+            && (m.Colors.ContainsKey("BaseColorLayer5") || m.Colors.ContainsKey("EmissionColorLayer5"));
+
         static bool HasHighlight(MaterialData m) =>
             m.ShaderOptions.TryGetValue("EnableHighlight", out var h) && h == "True" &&
             (m.Colors.ContainsKey("EmissionColorLayer5") || m.Colors.ContainsKey("BaseColorLayer5"));
@@ -275,12 +399,14 @@ namespace PokeModelExporter.Scarlet
         // Emission: sum of mask_i * EmissionColorLayer_i * EmissionIntensityLayer_i.
         // HDR colors (flames go up to 4.0) are tone-mapped so their excess brightness reads as glow.
         // w, h: the baked size (the mask's, or the base map's when baked at that: Bake's baseSize).
-        static (byte[] color, byte[] emission) BakeLayers(MaterialData m, Bntx.Texture baseTex, Bntx.Texture mask, Bntx.Texture highlight, int w, int h)
+        static (byte[] color, byte[] emission) BakeLayers(MaterialData m, Bntx.Texture baseTex, Bntx.Texture mask, Bntx.Texture highlight, int w, int h, float darkPaint)
         {
             // Legends Z-A's IkCharacter colours are linear: mixed with the (sRGB) base in linear space, back to sRGB after
             // (Lucario's chest layer 0.515, 0.49, 0.21 is its cream fur that way, a dark olive used as is). Scarlet/Violet's
             // layered materials stay as they were reviewed (the colours used as they are).
             bool linear = m.Shader == "IkCharacter";
+            if (linear && IkLayerGlow > 0 && m.ShaderOptions.TryGetValue("EnableLerpBaseColorEmission", out var lerpOption) && lerpOption == "True")
+                return BakeLerpLayers(m, baseTex, mask, w, h);
             bool maskSize = w == mask.Width && h == mask.Height;
             var color = new byte[w * h * 4];
             var emission = new byte[w * h * 4];
@@ -315,9 +441,10 @@ namespace PokeModelExporter.Scarlet
                 // after another, a quarter of the (white) base showed through as a pale seam along every boundary.
                 var mix = Vector3.Zero;
                 float total = 0;
-                // Glow of layers painted black: light, not paint (Glimmet's and Glimmora's eyes, black with a yellow glow of
-                // 9): theirs comes from the base map (white there), where the others' is multiplied by the painted colour
-                // below (black would put it out: their eyes were black).
+                // Glow of layers painted black or dark (IsLight): light, not paint (Glimmet's and Glimmora's eyes, black
+                // with a yellow glow of 9; Necrozma-Dawn-Wings' eyes and chest, paint 0.023 with a red glow of 1; Dusk Mane's
+                // eyes, Golurk's, the Regis'...): theirs comes from the base map (white there), where the others' is multiplied
+                // by the painted colour below (a dark paint puts it out: those eyes were black).
                 var lit = Vector3.Zero;
                 for (int i = 0; i < 4; i++)
                 {
@@ -327,7 +454,7 @@ namespace PokeModelExporter.Scarlet
                     {
                         mix += new Vector3(layer.X, layer.Y, layer.Z) * weight;
                         total += weight;
-                        if (Math.Max(layer.X, Math.Max(layer.Y, layer.Z)) < 0.02f) { lit += glow[i] * weight; continue; }
+                        if (IsLight(Math.Max(layer.X, Math.Max(layer.Y, layer.Z)), Math.Max(glow[i].X, Math.Max(glow[i].Y, glow[i].Z)), darkPaint, m.Shader)) { lit += glow[i] * weight; continue; }
                     }
                     e += glow[i] * weight;
                 }
@@ -356,6 +483,64 @@ namespace PokeModelExporter.Scarlet
                 var bl = linear ? ToSrgb(new Vector3(b.X, b.Y, b.Z)) : new Vector3(b.X, b.Y, b.Z);
                 emission[p] = ToByte(e.X * c.X + lit.X * bl.X); emission[p + 1] = ToByte(e.Y * c.Y + lit.Y * bl.Y); emission[p + 2] = ToByte(e.Z * c.Z + lit.Z * bl.Z); emission[p + 3] = 255;
                 if (e != Vector3.Zero || lit != Vector3.Zero) anyEmission = true;
+            }
+            return (color, anyEmission ? emission : null);
+        }
+
+        // IkLayerGlow: a Legends Z-A layered material that lerps its colour toward its glow, by the layer formula (linear; the base
+        // map sRGB): m_i = mask_i x LayerMaskScale_i, base = saturate(1 - sum m_i), colour and glow each the Mix of base / layers
+        // (v / w, RawLayers' note); colour X_i = base map x BaseColorLayer_i x (1 - EmissionIntensityLayer_i), glow X_i =
+        // EmissionColorLayer_i x EmissionIntensityLayer_i (X_0 the base map / no glow, or with IkLayerGlow 2 EmissionColor x
+        // EmissionIntensity and the base map x (1 - it)). The glow is written as is (sRGB-encoded, clipped at 1), not x the colour.
+        static (byte[] color, byte[] emission) BakeLerpLayers(MaterialData m, Bntx.Texture baseTex, Bntx.Texture mask, int w, int h)
+        {
+            bool maskSize = w == mask.Width && h == mask.Height;
+            var color = new byte[w * h * 4];
+            var emission = new byte[w * h * 4];
+            bool anyEmission = false;
+            var paint = new Vector3[5];
+            var glow = new Vector3[5];
+            var keep = new float[5];
+            var scales = new float[4];
+            float intensity0 = IkLayerGlow >= 2 && m.Floats.TryGetValue("EmissionIntensity", out var k0) ? k0 : 0;
+            var e0 = m.Colors.TryGetValue("EmissionColor", out var ec0) ? ec0 : Vector4.One;
+            paint[0] = Vector3.One;
+            glow[0] = new Vector3(e0.X, e0.Y, e0.Z) * intensity0;
+            keep[0] = Math.Max(0, 1 - intensity0);
+            for (int i = 1; i <= 4; i++)
+            {
+                var c = m.Colors.TryGetValue("BaseColorLayer" + i, out var pc) ? pc : Vector4.One;
+                paint[i] = new Vector3(c.X, c.Y, c.Z);
+                float k = m.Floats.TryGetValue("EmissionIntensityLayer" + i, out var ki) ? ki : 0;
+                var e = m.Colors.TryGetValue("EmissionColorLayer" + i, out var ei) ? ei : Vector4.One;
+                glow[i] = new Vector3(e.X, e.Y, e.Z) * k;
+                keep[i] = Math.Max(0, 1 - k);
+                scales[i - 1] = m.Floats.TryGetValue("LayerMaskScale" + i, out var s) ? s : 1f;
+            }
+            for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+            {
+                int p = (y * w + x) * 4;
+                var b4 = ToLinear(Sample(baseTex, (x + 0.5f) / w, (y + 0.5f) / h));
+                var b = new Vector3(b4.X, b4.Y, b4.Z);
+                var mk = maskSize ? new Vector4(mask.Rgba[p], mask.Rgba[p + 1], mask.Rgba[p + 2], mask.Rgba[p + 3]) / 255f
+                    : Sample(mask, (x + 0.5f) / w, (y + 0.5f) / h);
+                var mi = new[] { mk.X * scales[0], mk.Y * scales[1], mk.Z * scales[2], mk.W * scales[3] };
+                float bw = Math.Clamp(1 - (mi[0] + mi[1] + mi[2] + mi[3]), 0, 1);
+                var v = b * paint[0] * keep[0] * bw; var g = glow[0] * bw; float wsum = bw;
+                for (int i = 0; i < 4; i++)
+                {
+                    float a = Math.Clamp(mi[i], 0, 1);
+                    v = Vector3.Lerp(v, b * paint[i + 1] * keep[i + 1], a);
+                    g = Vector3.Lerp(g, glow[i + 1], a);
+                    wsum = wsum + (1 - wsum) * a;
+                }
+                v /= Math.Max(wsum, 1e-5f); g /= Math.Max(wsum, 1e-5f);
+                var cs = ToSrgb(ToneMap(v));
+                color[p] = ToByte(cs.X); color[p + 1] = ToByte(cs.Y); color[p + 2] = ToByte(cs.Z); color[p + 3] = ToByte(b4.W);
+                var gs = ToSrgb(Vector3.Min(g, Vector3.One));
+                emission[p] = ToByte(gs.X); emission[p + 1] = ToByte(gs.Y); emission[p + 2] = ToByte(gs.Z); emission[p + 3] = 255;
+                if (g.X > 0 || g.Y > 0 || g.Z > 0) anyEmission = true;
             }
             return (color, anyEmission ? emission : null);
         }

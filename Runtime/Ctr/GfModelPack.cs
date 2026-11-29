@@ -31,7 +31,16 @@ namespace PokeModelExporter.Ctr
             // blend, emission, ambient and diffuse colours.
             public byte[] Constants = new byte[24], ConstantAssignment = new byte[6], Colors = new byte[24];
             public sbyte BumpTexture = -1;
+            // The fragment lighting's three look-up tables (hashes of the model's Luts; each LUT's own commands name the slot it
+            // fills: 6 reflection R, 5 G, 4 B on every Pokemon) and the vertex shader's rim / phong terms (power, scale).
+            public uint[] LutHashes = new uint[3];
+            public float RimPower, RimScale, PhongPower, PhongScale;
         }
+
+        // A fragment lighting look-up table (PICA200 register 0x1C5 selects the table: 0 D0, 1 D1, 3 fresnel, 4 / 5 / 6
+        // reflection B / G / R; 0x1C8 the 256 entries, 12-bit value (0..1) + 12-bit delta): entry i is the input i / 128 for
+        // i < 128 and (i - 256) / 128 above (signed input, LIGHTING_LUTINPUT_ABS off), or i / 255 (absolute input).
+        public sealed class Lut { public uint Hash; public int Slot; public float[] Values = new float[256]; }
 
         public sealed class Bone { public string Name, Parent; public byte Flags; public Vector3 Scale, Rotation, Translation; }
 
@@ -52,6 +61,7 @@ namespace PokeModelExporter.Ctr
             public List<Bone> Bones = new List<Bone>();
             public List<Material> Materials = new List<Material>();
             public List<Mesh> Meshes = new List<Mesh>();
+            public Dictionary<uint, Lut> Luts = new Dictionary<uint, Lut>();
         }
 
         public List<Model> Models = new List<Model>();
@@ -86,6 +96,33 @@ namespace PokeModelExporter.Ctr
                 }
             return pack;
         }
+
+        // A Pokemon's model (GARC a/0/9/4: "PC" containers of loose blobs, no pack header: the model, its shaders in
+        // nested containers, its textures in the next entry): the blobs as one pack. Each blob is told by its first
+        // section; a shader's name is the 64 bytes after its section header.
+        public static GfModelPack FromBlobs(string modelName, IEnumerable<byte[]> blobs)
+        {
+            var pack = new GfModelPack();
+            foreach (var d in blobs)
+            {
+                if (d == null || d.Length < 0x30) continue;
+                string first = SectionName(d, 8) is { Length: > 0 } s8 && s8 != "\0" && IsSection(s8) ? s8 : SectionName(d, 0x10);
+                switch (first)
+                {
+                    case "gfmodel": pack.Models.Add(ReadModel(d, 0, modelName)); break;
+                    case "texture": pack.Textures.Add(ReadTexture(d, 0, "")); break;
+                    case "shader":
+                        int o = FirstSection(d, 0, "shader");
+                        string name = CString(d, o + 0x10, 0x40);
+                        pack.FragmentShaders.Add(name);
+                        pack.FragmentShaderCommands[name] = ReadShaderCommands(d, 0);
+                        break;
+                }
+            }
+            return pack;
+        }
+
+        static bool IsSection(string s) => s == "gfmodel" || s == "texture" || s == "shader" || s == "material" || s == "mesh";
 
         // ---- Sections ----
         static string SectionName(byte[] d, int o) => Encoding.ASCII.GetString(d, o, 8).TrimEnd('\0');
@@ -136,7 +173,7 @@ namespace PokeModelExporter.Ctr
                 int body = o + 0x10;
                 switch (sec)
                 {
-                    case "gfmodel": ReadGfModel(d, body, m); break;
+                    case "gfmodel": ReadGfModel(d, body, body + len, m); break;
                     case "material": m.Materials.Add(ReadMaterial(d, body, body + len, m)); break;
                     case "mesh": m.Meshes.Add(ReadMesh(d, body)); break;
                 }
@@ -153,7 +190,7 @@ namespace PokeModelExporter.Ctr
             return list;
         }
 
-        static void ReadGfModel(byte[] d, int o, Model m)
+        static void ReadGfModel(byte[] d, int o, int end, Model m)
         {
             m.ShaderNames = HashTable(d, ref o);
             m.TextureNames = HashTable(d, ref o);
@@ -174,6 +211,43 @@ namespace PokeModelExporter.Ctr
                 b.Scale = V3(d, o); b.Rotation = V3(d, o + 12); b.Translation = V3(d, o + 24); o += 36;
                 m.Bones.Add(b);
             }
+            // The fragment lighting's look-up tables, after the bones (16-byte aligned: u32 count, u32 size, 8 bytes; per
+            // table its hash, 12 bytes, then PICA writes: 0x1C5 the table, 0x1C8 its 256 entries, ending with 0x23D) [data:
+            // usm1 2026-11-28: every Pokemon in a/0/9/4 and the Z stages in a/0/8/7 parse to the section's end].
+            // (the alignment is the blob's: the first offset whose table header is followed by a 0x1C5 write)
+            for (int a = o; a < o + 16 && a + 40 <= end; a++)
+                if ((BitConverter.ToUInt32(d, a + 36) & 0xFFFF) == 0x1C5) { try { ReadLuts(d, a, end, m); } catch (Exception) { } break; }
+        }
+
+        static void ReadLuts(byte[] d, int o, int end, Model m)
+        {
+            if (o + 16 > end) return;
+            int count = BitConverter.ToInt32(d, o);
+            if (count <= 0 || count > 256) return;
+            o += 16;
+            for (int k = 0; k < count && o + 24 <= end; k++)
+            {
+                var lut = new Lut { Hash = BitConverter.ToUInt32(d, o) };
+                int p = o + 16, n = 0;
+                while (p + 8 <= end)
+                {
+                    uint param = BitConverter.ToUInt32(d, p), hdr = BitConverter.ToUInt32(d, p + 4);
+                    int reg = (int)(hdr & 0xFFFF), extra = (int)(hdr >> 20 & 0x7FF);
+                    if (p + 8 + 4 * extra > end) return;
+                    if (reg == 0x1C5) lut.Slot = (int)(param >> 8 & 31);
+                    if (reg == 0x1C8)
+                        for (int i = 0; i <= extra && n < 256; i++)
+                        {
+                            uint v = i == 0 ? param : BitConverter.ToUInt32(d, p + 8 + 4 * (i - 1));
+                            lut.Values[n++] = (v & 0xFFF) / 4095f;
+                        }
+                    p += 8 + 4 * extra;
+                    if ((extra & 1) != 0) p += 4;
+                    if (reg == 0x23D) break;
+                }
+                if (n == 256) m.Luts[lut.Hash] = lut;
+                o = p;
+            }
         }
 
         static Material ReadMaterial(byte[] d, int o, int end, Model model)
@@ -183,8 +257,12 @@ namespace PokeModelExporter.Ctr
             o += 4; mat.Shader = LString(d, ref o);
             o += 4; mat.VertexShader = LString(d, ref o);
             o += 4; mat.FragmentShader = LString(d, ref o);
-            // 3 LUT hashes, 4 bytes, bump texture, constant assignments (6), padding, constants (6 RGBA), colours (6 RGBA).
+            // 3 LUT hashes, 4 bytes, bump texture, constant assignments (6), padding, constants (6 RGBA), colours (6 RGBA),
+            // edge type / ID edge / edge ID / projection (4 x u32), rim power / scale, phong power / scale (floats).
+            for (int k = 0; k < 3; k++) mat.LutHashes[k] = BitConverter.ToUInt32(d, o + 4 * k);
             int c = o + 16;
+            static float Fin(float x) => float.IsFinite(x) && Math.Abs(x) < 1e6f ? x : 0;
+            if (c + 88 <= end) { mat.RimPower = Fin(F(d, c + 72)); mat.RimScale = Fin(F(d, c + 76)); mat.PhongPower = Fin(F(d, c + 80)); mat.PhongScale = Fin(F(d, c + 84)); }
             mat.BumpTexture = (sbyte)d[c];
             Array.Copy(d, c + 1, mat.ConstantAssignment, 0, 6);
             Array.Copy(d, c + 8, mat.Constants, 0, 24);

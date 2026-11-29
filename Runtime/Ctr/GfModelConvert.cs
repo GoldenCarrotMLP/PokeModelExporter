@@ -17,7 +17,8 @@ namespace PokeModelExporter.Ctr
         public static ModelData ToModel(GfModelPack.Model gf, out List<string> warnings) => ToModel(gf, null, out warnings);
 
         // pack: for the fragment shaders (texture combiner) the materials name.
-        public static ModelData ToModel(GfModelPack.Model gf, GfModelPack pack, out List<string> warnings)
+        // restXFirst: the bones' rest Euler angles applied X first (the Pokemon models of a/0/9/4: CtrTrainer.Bake, UsumZClips).
+        public static ModelData ToModel(GfModelPack.Model gf, GfModelPack pack, out List<string> warnings, bool restXFirst = false)
         {
             warnings = new List<string>();
             var model = new ModelData { Name = gf.Name, StandardVertexColors = true };
@@ -25,9 +26,11 @@ namespace PokeModelExporter.Ctr
             var index = new Dictionary<string, int>();
             foreach (var b in gf.Bones)
             {
-                var q = Quaternion.CreateFromAxisAngle(Vector3.UnitX, b.Rotation.X) * Quaternion.CreateFromAxisAngle(Vector3.UnitY, b.Rotation.Y)
+                var q = restXFirst
+                    ? Quaternion.CreateFromAxisAngle(Vector3.UnitZ, b.Rotation.Z) * Quaternion.CreateFromAxisAngle(Vector3.UnitY, b.Rotation.Y) * Quaternion.CreateFromAxisAngle(Vector3.UnitX, b.Rotation.X)
+                    : Quaternion.CreateFromAxisAngle(Vector3.UnitX, b.Rotation.X) * Quaternion.CreateFromAxisAngle(Vector3.UnitY, b.Rotation.Y)
                         * Quaternion.CreateFromAxisAngle(Vector3.UnitZ, b.Rotation.Z);
-                var n = new NodeData { Name = b.Name, Translation = b.Translation * Scale, Rotation = q, Scale = b.Scale, SkinIndex = model.Nodes.Count };
+                var n = new NodeData { Name = b.Name, Translation = b.Translation * Scale, Rotation = q, Scale = b.Scale, SkinIndex = model.Nodes.Count, GfFlags = b.Flags };
                 index[b.Name] = model.Nodes.Count;
                 model.Nodes.Add(n);
             }
@@ -94,6 +97,17 @@ namespace PokeModelExporter.Ctr
                 md.Colors["Constant" + s] = Rgba(mat.Constants, c);
                 md.Floats["ConstAssign" + s] = c; // which of the six constants the stage uses (colour animations name these)
             }
+            // The fragment lighting (usm1): LUT inputs (0x1D1: 3 bits per table, D0 0, D1 4, FR 12, RB 16, RG 20, RR 24: 0 N.H,
+            // 1 V.H, 2 N.V, 3 L.N, 4 -L.P, 5 cos phi), their absolute flags (0x1D0) and scales (0x1D2); the vertex shader (Poke /
+            // PokeNormal), the bump texture unit, the vertex shader's rim / phong terms and the three tables' hashes.
+            md.ShaderOptions["pica.lutInput"] = Reg(state, 0x1D1).ToString("X");
+            md.ShaderOptions["pica.lutAbs"] = Reg(state, 0x1D0).ToString("X");
+            md.ShaderOptions["pica.lutScale"] = Reg(state, 0x1D2).ToString("X");
+            md.ShaderOptions["pica.vs"] = mat.VertexShader ?? "";
+            md.ShaderOptions["pica.luts"] = string.Join(",", Array.ConvertAll(mat.LutHashes, h => h.ToString("X")));
+            md.Floats["BumpTexture"] = mat.BumpTexture;
+            md.Floats["RimPower"] = mat.RimPower; md.Floats["RimScale"] = mat.RimScale;
+            md.Floats["PhongPower"] = mat.PhongPower; md.Floats["PhongScale"] = mat.PhongScale;
             string[] names = { "Specular0", "Specular1", "BlendColor", "Emission", "Ambient", "Diffuse" };
             for (int i = 0; i < 6; i++) md.Colors[names[i]] = Rgba(mat.Colors, i);
             // Blending (0x100 bit 8: blend instead of logic op) makes it transparent for previews; the engine reads the rest.
@@ -201,6 +215,7 @@ namespace PokeModelExporter.Ctr
                 if (reg < 12) data[reg] = arr;
                 offset += size * elem;
             }
+            bool fixedColour = false;
             for (int attr = 0; attr < attrCount; attr++)
             {
                 if ((fixedMask >> attr & 1) == 0) continue;
@@ -210,6 +225,7 @@ namespace PokeModelExporter.Ctr
                     var arr = new Vector4[n];
                     for (int v = 0; v < n; v++) arr[v] = fv;
                     data[reg] = arr;
+                    if (reg == 3) fixedColour = true;
                 }
             }
             if (data[0] == null) throw new NotSupportedException("no positions");
@@ -231,7 +247,10 @@ namespace PokeModelExporter.Ctr
             }
             if (data[3] != null)
             {
-                bool bytes = ((formats >> (AttrOf(perm, attrCount, 3) * 4) & 3) == 1);
+                // A colour in bytes, or a fixed (one for the whole mesh) colour, is in 0-255 units like the bytes (the vertex
+                // shader scales both by 1/255): fixed colours had been written as 255 (Catastropika's ball, its thunder,
+                // the exclusive scenes' sky domes: every texture times 255, white skies, no dissolves).
+                bool bytes = fixedColour || ((formats >> (AttrOf(perm, attrCount, 3) * 4) & 3) == 1);
                 md.Colors = new Vector4[n];
                 for (int v = 0; v < n; v++) md.Colors[v] = bytes ? data[3][v] / 255f : data[3][v];
             }

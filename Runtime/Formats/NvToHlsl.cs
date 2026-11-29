@@ -18,7 +18,7 @@ namespace PokeModelExporter.Formats
     //   uniform block n (program.buffer[n]): float4 _SvBn[] arrays, read by byte offset (LDC).
     //   textures: SvSample<slot>(uv), SvSampleLod<slot>(uv, lod), SvFetch<slot>(int3), SvLod<slot>(uv); the slot is the
     //             uniform block 14 offset / 8 the program loads its bindless handle from.
-    //   PARAM c[] = program.local[]: float4 _SvLocal[4].
+    //   PARAM c[] = program.local[]: <function>LocalBits[n], a static uint4 array the caller declares (SvShaderGen: the compiler's constants).
     public static class NvToHlsl
     {
         public sealed class Result
@@ -31,7 +31,15 @@ namespace PokeModelExporter.Formats
             public SortedSet<int> Inputs = new SortedSet<int>();        // attrib slots read
             public SortedSet<int> Outputs = new SortedSet<int>();       // attrib slots written (vertex)
             public bool UsesVertexId, UsesPosition, UsesFacing, UsesLocal;
+            public int LocalCount;                                      // PARAM c[n] = { program.local[0..n-1] }
         }
+
+        // POW as the Switch compiles it: exp2(y x log2(|x|)) (Ryujinx's translation of the binaries the game ran, from
+        // the emulator's shader dumps: MUFU.LG2 of the absolute value, FMUL, MUFU.EX2). HLSL's pow(x, y) compiles to
+        // log/mul/exp without the absolute value (FXC warns X3571), so a negative base gave NaN where the game draws
+        // |x|^y. On for every game (owner 2026-11-17, Scarlet/Violet too: the same compiler made its programs); off only
+        // reproduces the old translation.
+        public static bool AbsPow = true;
 
         public static Result Translate(string program, string function)
         {
@@ -63,6 +71,8 @@ namespace PokeModelExporter.Formats
                     string word = line.Split(' ')[0];
                     var lm = Regex.Match(line, @"^TEMP (lmem\d+)\[(\d+)\]$"); // a local array (indexed temporaries)
                     if (lm.Success) { _arrays[lm.Groups[1].Value] = int.Parse(lm.Groups[2].Value); continue; }
+                    var pm = Regex.Match(line, @"^PARAM c\[(\d+)\]");
+                    if (pm.Success) { _r.LocalCount = int.Parse(pm.Groups[1].Value); continue; }
                     if (word == "OPTION" || word == "CBUFFER" || word == "ATTRIB" || word == "OUTPUT" || word == "TEMP" || word == "LONG"
                         || word == "SHORT" || word == "PARAM") continue;
                     Statement(line);
@@ -153,7 +163,9 @@ namespace PokeModelExporter.Formats
                     case "EX2": scalar = $"exp2({S(srcs[0], 0, 'f')})"; break;
                     case "COS": scalar = $"cos({S(srcs[0], 0, 'f')})"; break;
                     case "SIN": scalar = $"sin({S(srcs[0], 0, 'f')})"; break;
-                    case "POW": scalar = $"pow({S(srcs[0], 0, 'f')}, {S(srcs[1], 0, 'f')})"; break;
+                    case "POW":
+                        scalar = AbsPow ? $"exp2({S(srcs[1], 0, 'f')} * log2(abs({S(srcs[0], 0, 'f')})))" : $"pow({S(srcs[0], 0, 'f')}, {S(srcs[1], 0, 'f')})";
+                        break;
                 }
                 for (int i = 0; i < 4; i++)
                 {
@@ -314,7 +326,9 @@ namespace PokeModelExporter.Formats
                 {
                     if (!dst.Mask.Contains("xyzw"[i])) continue;
                     char c = "xyzw"[i];
-                    string store = name == "TXF" && type != 'f' ? $"{dst.Name}.{c} = (uint)s.{c};" : $"{dst.Name}.{c} = asuint(s.{c});";
+                    // the lanes' bits as fetched, for every type: an integer fetch (TXF.U on the stencil, slot 28) returns the
+                    // texel's integer bits (Ryujinx's translation of the binary: floatBitsToInt), not a float converted
+                    string store = $"{dst.Name}.{c} = asuint(s.{c});";
                     if (setCc) store += $" cc.{c} = s.{c};";
                     Emit(dst.Cond != null ? $"if {Test(dst.Cond, i)} {{ {store} }}" : store);
                 }
@@ -383,8 +397,12 @@ namespace PokeModelExporter.Formats
                 m = Regex.Match(n, @"^(lmem\d+)\[(?:(\d+)|([A-Z]+\d*)\.([xyzw]))\]$");
                 if (m.Success)
                     return m.Groups[2].Success ? $"{m.Groups[1].Value}[{m.Groups[2].Value}]" : $"{m.Groups[1].Value}[asint({Reg(m.Groups[3].Value)}.{m.Groups[4].Value})]";
+                // program.local: the compiler's constants (<function>LocalBits, uint4s SvShaderGen declares from them), by number or indexed by a
+                // register lane (Scarlet/Violet's dither: c[R0.x] picks from a {0, 2, 3, 1} table)
                 m = Regex.Match(n, @"^c\[(\d+)\]$");
-                if (m.Success) { _r.UsesLocal = true; return $"asuint(_SvLocal[{m.Groups[1].Value}])"; }
+                if (m.Success) { _r.UsesLocal = true; return $"{_name}LocalBits[{m.Groups[1].Value}]"; }
+                m = Regex.Match(n, @"^c\[([A-Z]+\d*)\.([xyzw])\]$");
+                if (m.Success) { _r.UsesLocal = true; return $"{_name}LocalBits[asint({Reg(m.Groups[1].Value)}.{m.Groups[2].Value})]"; }
                 throw new NotSupportedException("operand " + n);
             }
 

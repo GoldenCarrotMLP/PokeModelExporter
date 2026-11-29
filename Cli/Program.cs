@@ -30,6 +30,12 @@ if (rest.Count == 0)
     return 1;
 }
 
+if (rest[0] == "swsh-movefx") return SwshMoveFxCommand.Run(rest, rest.Contains("--swsh") ? rest[rest.IndexOf("--swsh") + 1] : Path.Combine(games, "sword-shield"), oodlePath); // Sword/Shield move effects as MoveFx JSON (Cli/SwshMoveFxCommand.cs)
+if (rest[0] == "swsh-fxmodel") return SwshFxModelCommand.Run(rest, rest.Contains("--swsh") ? rest[rest.IndexOf("--swsh") + 1] : Path.Combine(games, "sword-shield"), oodlePath); // a move scene model as GLB (Cli/SwshFxModelCommand.cs)
+if (SwshVfxCommands.Handles(rest[0])) return SwshVfxCommands.Run(rest, oodlePath); // Sword/Shield move effects (Cli/SwshVfxCommands.cs)
+if (CtrZRetarget.Handles(rest[0])) return CtrZRetarget.Run(rest, gameFolder, oodlePath); // USUM motions on SV skeletons (Cli/CtrZRetarget.cs, research)
+if (rest[0].StartsWith("swsh-")) return SwshCommands.Run(rest, gameFolder, oodlePath); // Sword/Shield research (Cli/SwshCommands.cs)
+
 if (rest[0] == "texture") // texture <file.bntx> <out.png> [--normal]: decode a local BNTX file (no game folder needed)
 {
     var tex = Bntx.Read(File.ReadAllBytes(rest[1]), normalMap: rest.Contains("--normal"));
@@ -88,6 +94,27 @@ if (rest[0] == "audiotree") // audiotree <bank> <EVENT_NAME>... [--names <wwname
     {
         Console.WriteLine(rest[i]);
         foreach (var line in sounds.Tree(rest[1], rest[i], names)) Console.WriteLine("  " + line);
+    }
+    return 0;
+}
+
+if (rest[0] == "ctrvoice") // ctrvoice <RomFS> <voice id (hex) | mons:form:type>... [--code <code.bin>] --out <dir>: Ultra Sun/Moon voices (a/0/7/3) to WAV
+{
+    int cb = rest.IndexOf("--code");
+    var voices = new PokeModelExporter.Ctr.CtrVoices(rest[1], cb >= 0 ? File.ReadAllBytes(rest[cb + 1]) : null);
+    int o = rest.IndexOf("--out");
+    string dir = o >= 0 ? rest[o + 1] : ".";
+    Directory.CreateDirectory(dir);
+    foreach (var a in rest.Skip(2).TakeWhile(x => !x.StartsWith("--")))
+    {
+        int id;
+        if (a.Contains(':')) { var p = a.Split(':'); id = voices.VoiceOf(int.Parse(p[0]), int.Parse(p[1]), int.Parse(p[2])); }
+        else id = int.Parse(a.StartsWith("0x") ? a.Substring(2) : a, System.Globalization.NumberStyles.HexNumber);
+        var pcm = id != 0 ? voices.Render(id) : null;
+        float peak = pcm == null ? 0 : pcm.Select(Math.Abs).DefaultIfEmpty(0).Max();
+        string name = a.Replace(':', '_');
+        Console.WriteLine($"{a} -> voice 0x{id:x8} {(id != 0 ? voices.Label(id) : "")}: {(pcm == null ? "not rendered" : $"{pcm.Length / 2 / 48000.0:0.000} s, peak {peak:0.00}")}");
+        if (pcm != null) File.WriteAllBytes(Path.Combine(dir, $"voice_{name}_{id:x8}.wav"), PokeModelExporter.Ctr.CtrSoundArchive.Wav(pcm));
     }
     return 0;
 }
@@ -176,10 +203,30 @@ if (rest[0] == "spbdtex") // spbdtex <GARC a/0/8/7> <index> --out <dir>: every e
     return 0;
 }
 
+if (rest[0] == "ctrtex") // ctrtex <GARC> <index> --out <dir>: a loose GF texture entry, every language copy it holds (sub-file k -> <name>_<k>.png) (research)
+{
+    var garc = PokeModelExporter.Ctr.Garc.Read(rest[1]);
+    var subs = garc[int.Parse(rest[2])];
+    string dir = rest[rest.IndexOf("--out") + 1];
+    Directory.CreateDirectory(dir);
+    for (int k = 0; k < subs.Count; k++)
+    {
+        var d = subs[k];
+        d = PokeModelExporter.Ctr.Lz11.Maybe(d);
+        if (!PokeModelExporter.Ctr.GfTexture.IsTexture(d)) { Console.WriteLine($"{k}: not a texture ({d?.Length ?? 0} bytes)"); continue; }
+        var t = PokeModelExporter.Ctr.GfTexture.Read(d);
+        if (t.Rgba == null) { Console.WriteLine($"{k}: {t.Name} format {t.Format} not decoded"); continue; }
+        File.WriteAllBytes(Path.Combine(dir, $"{Path.GetFileNameWithoutExtension(t.Name)}_{k}.png"), Png.Encode(t.Rgba, t.Width, t.Height));
+        Console.WriteLine($"{k}: {t.Name} {t.Width}x{t.Height}");
+    }
+    return 0;
+}
+
 if (rest[0] == "sesd") // sesd <GARC a/0/8/8> <index>: an Ultra Sun/Moon battle sequence's commands with typed arguments
 {
     var garc = PokeModelExporter.Ctr.Garc.Read(rest[1]);
     var seq = PokeModelExporter.Ctr.Sesd.Read(PokeModelExporter.Ctr.Garc.File0(garc, int.Parse(rest[2])));
+    if (rest.Count > 4 && rest[3] == "--json") { SesdJson.Write(seq, int.Parse(rest[2]), rest[4]); Console.WriteLine(rest[4]); return 0; } // a timeline (Cli/SesdJson.cs)
     Console.WriteLine($"version {seq.Version}, {seq.Length} frames, {seq.Records.Count} commands");
     foreach (var r in seq.Records) Console.WriteLine(r);
     return 0;
@@ -203,6 +250,37 @@ if (rest[0] == "ctrfind") // ctrfind <romfs> <text>: every GARC entry (unpacked,
             for (int k = 0; k < subs.Count; k++) if (Has(subs[k])) Console.WriteLine($"{Path.GetRelativePath(rest[1], file)} {i} sub {k}");
         }
     }
+    return 0;
+}
+
+if (rest[0] == "ctrmouth") // ctrmouth <RomFS> <a/0/8/7 index> [--sub n] [--body k]: the trainer's mouth bones per frame, head space, minus their rest (cm) (research)
+{
+    int sub = rest.IndexOf("--sub") is int si && si >= 0 ? int.Parse(rest[si + 1]) : 0;
+    int bodyIndex = rest.IndexOf("--body") is int bi && bi >= 0 ? int.Parse(rest[bi + 1]) : sub;
+    var bodyGarc = PokeModelExporter.Ctr.Garc.Read(Path.Combine(rest[1], "a", "1", "7", "4"));
+    var motGarc = PokeModelExporter.Ctr.Garc.Read(Path.Combine(rest[1], "a", "0", "8", "7"));
+    var pts = PokeModelExporter.Ctr.CtrTrainer.MouthPoints(PokeModelExporter.Ctr.Garc.File0(bodyGarc, bodyIndex), PokeModelExporter.Ctr.Garc.File0(motGarc, int.Parse(rest[2])), sub, out var restPts);
+    if (pts == null) { Console.WriteLine("no mouth"); return 0; }
+    if (rest.Contains("--summary"))
+    {
+        // corner up / out, the lips' gap and the jaw's drop against their rest (cm)
+        // and the expression (smile / open / teeth) against the motions' rest, taken over the Z dances (a/0/8/7 1299-1318)
+        var m = PokeModelExporter.Ctr.CtrTrainer.MouthMeasures(pts, restPts);
+        var all = new List<(float[], float[], float[], float[])> { m };
+        for (int d = 1299; d <= 1318; d++)
+            if (PokeModelExporter.Ctr.CtrTrainer.MouthPoints(PokeModelExporter.Ctr.Garc.File0(bodyGarc, bodyIndex), PokeModelExporter.Ctr.Garc.File0(motGarc, d), sub, out var rp) is { } p)
+                all.Add(PokeModelExporter.Ctr.CtrTrainer.MouthMeasures(p, rp));
+        var mr = PokeModelExporter.Ctr.CtrTrainer.MouthRest(all);
+        var (smile, open, teeth) = PokeModelExporter.Ctr.CtrTrainer.MouthFace(m, mr);
+        Console.WriteLine($"rest: up {mr.up * 100:0.00} out {mr.outward * 100:0.00} gap {mr.gap * 100:0.00} drop {mr.drop * 100:0.00} (cm, over {all.Count} clips)");
+        var (up, outw, gap, drop) = m;
+        for (int f = 0; f < up.Length; f++) Console.WriteLine($"f{f}: up {up[f] * 100:0.00} out {outw[f] * 100:0.00} gap {gap[f] * 100:0.00} drop {drop[f] * 100:0.00} | smile {smile[f]:0.00} open {open[f]:0.00} teeth {teeth[f]:0.00}");
+        return 0;
+    }
+    foreach (var kv in restPts) Console.WriteLine($"rest {kv.Key}: {kv.Value * 100:0.00}");
+    int frames = pts.Values.First().Length;
+    for (int f = 0; f < frames; f++)
+        Console.WriteLine($"f{f}: " + string.Join(" ", pts.Select(kv => { var d = (kv.Value[f] - restPts[kv.Key]) * 100; return $"{kv.Key}({d.X:0.00},{d.Y:0.00},{d.Z:0.00})"; })));
     return 0;
 }
 
@@ -765,6 +843,14 @@ switch (rest[0])
         break;
     }
 
+    case "vprog": // vprog <.ptcl path> <variation> [frag]: one shader variation's compiled vertex (or fragment) program as NV text (research, z54)
+    {
+        var file = VfxbFile.Read(archive.Read(rest[1]) ?? throw new FileNotFoundException(rest[1]));
+        int variation = int.Parse(rest[2]);
+        Console.WriteLine(rest.Contains("frag") ? file.FragmentProgram(variation) : file.VertexProgram(variation));
+        break;
+    }
+
     case "programs": // programs <list file of .ptcl archive paths> --out <dir>: SV-custom emitters' fragment programs grouped by text
     {
         int o = rest.IndexOf("--out");
@@ -781,7 +867,8 @@ switch (rest[0])
             {
                 foreach (var e in list)
                 {
-                    if (e.CustomShaderIndex == 1 && file.FragmentProgram(e.ShaderIndex) is string fp)
+                    // (z73) PROGRAMS_CUSTOM=2: shader set 2's emitters instead (the solid lit cores: Hyper Beam's, Tera Blast's beam)
+                    if (e.CustomShaderIndex == (Environment.GetEnvironmentVariable("PROGRAMS_CUSTOM") == "2" ? 2 : 1) && file.FragmentProgram(e.ShaderIndex) is string fp)
                     {
                         string key = Convert.ToHexString(System.Security.Cryptography.MD5.HashData(System.Text.Encoding.ASCII.GetBytes(fp)))[..10];
                         if (!groups.TryGetValue(key, out var g)) groups[key] = g = (fp, new List<string>());
@@ -864,6 +951,18 @@ switch (rest[0])
             }
             var tx = m.Vector(2);
             for (int k = 0; k < tx.Length; k++) Console.WriteLine($"  texture {tx.Table(k).String(0)} = {tx.Table(k).String(1)}");
+            // (z54) the other named parameter lists: floats (4) and the int / enum lists (5, 6, 8+, research)
+            var fl = m.Vector(4);
+            for (int k = 0; k < fl.Length; k++) Console.WriteLine($"  float {fl.Table(k).String(0)} = {fl.Table(k).F32(1):0.###}");
+            foreach (int vf in new[] { 5, 6, 8, 9, 10, 11, 12 })
+            {
+                FbVector vv;
+                try { vv = m.Vector(vf); } catch (Exception) { continue; }
+                for (int k = 0; k < vv.Length; k++)
+                {
+                    try { var t = vv.Table(k); Console.WriteLine($"  [{vf}] {t.String(0)} = {t.I32(1, -999)} / u {t.U32(1)}"); } catch (Exception) { }
+                }
+            }
             var c4 = m.Vector(7);
             for (int k = 0; k < c4.Length; k++)
             {
@@ -1133,11 +1232,20 @@ switch (rest[0])
     case "fxmodel": // fxmodel <model path in the archive> [--props] --out <file.glb>: a move's effect model (Earthquake's rocks...); --props: as PokeSim's HouseProps converts a field prop
     {
         int o = rest.IndexOf("--out");
+        SvExporter.EffectScaleCompensate = Environment.GetEnvironmentVariable("SV_FX_MODEL_SSC") != "0"; // (z82: =0 as before)
         var glb = SvExporter.ExportEffectModel(archive.Read, rest[1], props: rest.Contains("--props"));
         if (glb == null) { Console.Error.WriteLine("not found: " + rest[1]); return 1; }
         string outFile = Path.GetFullPath(o >= 0 ? rest[o + 1] : "fxmodel.glb");
         File.WriteAllBytes(outFile, glb);
         Console.WriteLine($"{glb.Length / 1024} KB -> {outFile}");
+        break;
+    }
+    case "rigidbind": // rigidbind <list file of effect .trmdl paths>: each rigid (unskinned) mesh's joint, both readings (model space / joint-relative) and the one chosen (research, z58)
+    {
+        SvExporter.RigidBindLog = Console.WriteLine;
+        foreach (var path in File.ReadAllLines(rest[1]).Select(l => l.Trim()).Where(l => l.Length > 0))
+            try { SvExporter.ExportEffectModel(archive.Read, path); } catch (Exception e) { Console.WriteLine($"{path}\tERROR {e.Message}"); }
+        SvExporter.RigidBindLog = null;
         break;
     }
     case "roomparts": // roomparts <room model path> [--min-tris N]: each material's lumps with their bounds (choosing pieces to cut out)
@@ -1160,6 +1268,60 @@ switch (rest[0])
         if (glb == null) { Console.Error.WriteLine("nothing cut"); return 1; }
         File.WriteAllBytes(Path.GetFullPath(rest[o + 1]), glb);
         Console.WriteLine($"{glb.Length / 1024} KB");
+        break;
+    }
+    case "room": // room <room, e.g. a_pl11> [--no-events] [--out <dir>]: a field room as its scene places it (SvRoom): parts, points, courts; --out: room.json + each part's model as GLB (as a field prop)
+    {
+        var scene = SvRoom.Read(archive.Read, rest[1], events: !rest.Contains("--no-events"));
+        foreach (var f in scene.Files) Console.WriteLine("scene " + f);
+        foreach (var f in scene.Missing) Console.WriteLine("missing " + f);
+        foreach (var p in scene.Parts) Console.WriteLine(FormattableString.Invariant($"part {p.Name}\t{p.Model}\tat ({p.World.M41:0.###}, {p.World.M42:0.###}, {p.World.M43:0.###})"));
+        foreach (var p in scene.Points) Console.WriteLine(FormattableString.Invariant($"point {p.Name}\t{p.Template}\t({p.Position.X:0.###}, {p.Position.Y:0.###}, {p.Position.Z:0.###}) yaw {p.Yaw * 180 / Math.PI:0.#}\t{p.Scene}"));
+        int o = rest.IndexOf("--out");
+        if (o >= 0)
+        {
+            string outDir = Path.GetFullPath(rest[o + 1]);
+            Directory.CreateDirectory(outDir);
+            string Glb(string model) => Path.GetFileNameWithoutExtension(model) + ".glb";
+            foreach (var model in scene.Parts.Select(p => p.Model).Distinct())
+            {
+                var glb = SvExporter.ExportEffectModel(archive.Read, model, props: true);
+                if (glb == null) { Console.Error.WriteLine("not converted: " + model); continue; }
+                File.WriteAllBytes(Path.Combine(outDir, Glb(model)), glb);
+                Console.WriteLine($"{glb.Length / 1024} KB -> {Glb(model)}");
+            }
+            string main = scene.Parts.Select(p => p.Model).FirstOrDefault(m => Path.GetFileNameWithoutExtension(m) == rest[1]);
+            File.WriteAllText(Path.Combine(outDir, "room.json"), SvRoom.ToJson(scene, Glb, main != null ? SvExporter.RoomParts(archive.Read, main) : null));
+            Console.WriteLine("-> " + Path.Combine(outDir, "room.json"));
+        }
+        break;
+    }
+    case "lightset": // lightset <.trlgt path> [hour]: a light set's groups and parameters (SvLightSet), each value at the hour (default 12)
+    {
+        var set = SvLightSet.Read(archive.Read(rest[1]) ?? throw new FileNotFoundException(rest[1]), rest[1]);
+        float hour = rest.Count > 2 ? float.Parse(rest[2], System.Globalization.CultureInfo.InvariantCulture) : 12;
+        foreach (var g in set.Groups)
+        {
+            Console.WriteLine($"{g.Name} ({g.Type})" + (g.Rotation != null ? FormattableString.Invariant($" rot ({g.Rotation[0]:0.###}, {g.Rotation[1]:0.###}, {g.Rotation[2]:0.###})") : ""));
+            foreach (var p in g.Floats.Concat(g.Colors))
+            {
+                var v = new float[p.Value.Length];
+                for (int c = 0; c < v.Length; c++) v[c] = p.Curves != null && c < p.Curves.Length ? SvLightSet.At(p.Curves[c], hour, p.Value[c]) : p.Value[c];
+                Console.WriteLine($"  {p.Name} = {string.Join(", ", v.Select(x => x.ToString("0.####", System.Globalization.CultureInfo.InvariantCulture)))}{(p.Curves != null ? "  (curve)" : "")}");
+            }
+            foreach (var kv in g.Strings) Console.WriteLine($"  {kv.Key} = {kv.Value}");
+        }
+        break;
+    }
+    case "roomlight": // roomlight <room, e.g. a_pl11> --out <dir>: the room's lightmaps, light sets and probes (SvRoomLight) as light.json + .f32 files
+    {
+        var scene = SvRoom.Read(archive.Read, rest[1], events: false);
+        var res = SvRoomLight.Export(archive.Read, scene.Parts.Select(p => p.Model).Distinct(), SvRoomLight.DefaultSets(rest[1]), Console.WriteLine);
+        string outDir = Path.GetFullPath(rest[rest.IndexOf("--out") + 1]);
+        Directory.CreateDirectory(outDir);
+        File.WriteAllText(Path.Combine(outDir, "light.json"), res.Json);
+        foreach (var kv in res.Files) File.WriteAllBytes(Path.Combine(outDir, kv.Key), kv.Value);
+        Console.WriteLine($"{res.Files.Count} textures, {res.Json.Length / 1024} KB json -> {outDir}");
         break;
     }
     case "sceneobjects": // sceneobjects <move number | .trsot path> [file suffix, default 0]: the move's scene object tree (.trsot): objects and their components
@@ -1428,6 +1590,8 @@ switch (rest[0])
         // --svshaders <dir>: also translate SV-custom emitters' compiled shaders into Unity shaders there (SvShaderGen).
         int svs = rest.IndexOf("--svshaders");
         if (svs >= 0) SvShaderGen.OutDir = Path.GetFullPath(rest[svs + 1]);
+        // (z54, research: SV_ALLSHADERS=1 = every Scarlet/Violet emitter carries its translated program, as swsh-movefx --allshaders)
+        if (Environment.GetEnvironmentVariable("SV_ALLSHADERS") == "1") SvMoveFx.AllShaders = true;
         Directory.CreateDirectory(outDir);
         // Only some effects (move numbers, or the negative keys below: -2104 = the Poke Ball's eb004): textures.json and
         // primitives.json are then merged into the existing ones instead of rewritten from this subset.
@@ -1651,6 +1815,10 @@ switch (rest[0])
             string folder = kv.Key == TeraDown ? TeraDownFolder : kv.Key == Picnic ? "effect/appli/picnic" : kv.Key == Mega ? "ik_demo/ee/m_shinka" : kv.Key == Rogue ? "ik_effect/data/field/m_bousou/cmn" : kv.Key == Raid ? "effect/battle_ej/ej_raid" : kv.Key == Tera ? "demo/ej/ej_transform01"
                 : kv.Key <= -2100 ? $"effect/battle_eb/eb{-2100 - kv.Key:D3}" : kv.Key <= -2000 ? $"effect/battle_etb/etb{-2000 - kv.Key:D3}"
                 : kv.Key <= -1000 ? $"effect/battle_ee/ee{-1000 - kv.Key:D3}" : kv.Key < 0 ? $"effect/battle_es/es{-kv.Key:D3}" : null;
+            // (z54: program.local and sphere-mapped coordinates only for the moves' and the battle's own effects; z57, owner
+            // 2026-11-24: also the Tera scenes (the cinematic and the Tera faint) and the picnic's; the raid, Mega and evolution
+            // scenes stay without. SV_PROGRAM_LOCALS=0 / SV_SPHERE_UV=0 still switch both off everywhere.)
+            SvShaderGen.ProgramLocalsHere = SvMoveFx.MovesAndBattle = kv.Key > -3000 || kv.Key == Tera || kv.Key == TeraDown || kv.Key == Picnic;
             string json = SvMoveFx.Export(kv.Key, timelines, scenes, archive.Read, out int count,
                 (path, name, cx, cy) => { if (!textureSources.ContainsKey(name)) textureSources[name] = (path, cx, cy); },
                 (path, name, prim) => { if (!primitiveShapes.ContainsKey(name)) { var shape = FxPrimitiveShape.Analyze(prim); shape.Source = path; primitiveShapes[name] = shape; } },
@@ -1710,6 +1878,10 @@ switch (rest[0])
         // The battle's own views while a move is chosen (world/data/battle/waitCamera: per battle kind, per the two
         // Pokemon's size classes, the framing of the player's Pokemon with the foe and its trainer kept in the picture),
         // decoded through its .bfbs schema as battlecamera.json (PokeSim's StagePresenter.Arena).
+        // Every model's size class (.trpokecfg field 0) by National Dex number and form: what the game picks the timelines'
+        // PokeSizeCategory objects and the waiting views by (SvPokeSizes; PokeSim's StagePresenter.SizeClass). Legends Z-A's
+        // run writes its own file beside it (its Megas).
+        WritePokeSizes(archive, outDir);
         const string WaitCamera = "world/data/battle/waitCamera/waitCamera_array";
         byte[] waitSchema = archive.Read(WaitCamera + ".bfbs"), waitData = archive.Read(WaitCamera + ".bin");
         if (waitSchema != null && waitData != null)
@@ -1717,6 +1889,15 @@ switch (rest[0])
             File.WriteAllText(Path.Combine(outDir, "battlecamera.json"), BfbsSchema.ToJson(new BfbsSchema(waitSchema).Decode(waitData)));
             Console.WriteLine("battle views -> battlecamera.json");
         }
+        break;
+    }
+
+    case "pokesizes": // pokesizes --out <dir>: every model's size class (.trpokecfg field 0) as <dir>/pokesizes.json (Legends Z-A: pokesizes-legends-za.json), as movefx writes it
+    {
+        int o = rest.IndexOf("--out");
+        string outDir = Path.GetFullPath(o >= 0 ? rest[o + 1] : ".");
+        Directory.CreateDirectory(outDir);
+        WritePokeSizes(archive, outDir);
         break;
     }
 
@@ -1733,7 +1914,9 @@ switch (rest[0])
             {
                 var tex = Bntx.Read(bntx, i);
                 File.WriteAllBytes(Path.Combine(rest[2], name + ".png"), Png.Encode(tex.Rgba, tex.Width, tex.Height));
-                Console.WriteLine($"{name}: {tex.Width}x{tex.Height} format 0x{tex.Format:X4} channels {string.Join(",", tex.Channels)}");
+                // (z73) + the mip count (BRTI 0x16): research
+                int brti = (int)BitConverter.ToInt64(bntx, (int)BitConverter.ToInt64(bntx, 0x28) + 8 * i);
+                Console.WriteLine($"{name}: {tex.Width}x{tex.Height} format 0x{tex.Format:X4} channels {string.Join(",", tex.Channels)} mips {BitConverter.ToUInt16(bntx, brti + 0x16)}");
             }
             catch (Exception e) { Console.WriteLine($"{name}: {e.Message}"); }
         }
@@ -1903,6 +2086,18 @@ static System.Numerics.Vector3 QuatToEuler(System.Numerics.Quaternion q)
 
 // An existing JSON object file with the entries of another added (existing names kept): Legends Z-A's effects join
 // Scarlet/Violet's textures.json / primitives.json instead of replacing them.
+// pokesizes.json (Scarlet/Violet) or pokesizes-<game>.json (another game's catalog) in outDir: SvPokeSizes.
+static void WritePokeSizes(TrinityArchive archive, string outDir)
+{
+    var catalog = SvCatalog.Open(archive.Read);
+    if (catalog == null) return;
+    var personalData = archive.Read(SvPersonal.Path);
+    var personal = personalData != null ? new SvPersonal(personalData, SvPersonal.FieldShift(catalog.Game)) : null;
+    string name = catalog.Game == "scarlet-violet" ? "pokesizes.json" : $"pokesizes-{catalog.Game}.json";
+    File.WriteAllText(Path.Combine(outDir, name), SvPokeSizes.Build(catalog, personal, archive.Read, catalog.Game));
+    Console.WriteLine($"size classes -> {name}");
+}
+
 static string MergeJson(string existingFile, string added)
 {
     if (!File.Exists(existingFile)) return added;
@@ -1971,6 +2166,10 @@ static void PrintEmitter(VfxbEmitter e, VfxbFile f, string indent)
     if (e.Patterns[0].Count > 1 || e.TextureAnims[0].Scroll) Console.WriteLine($"{indent}  tex0 pattern {e.Patterns[0].Count} every {e.Patterns[0].Frequency} type {e.TextureAnims[0].PatternType}  uv div {F(e.Scrolls[0].UVDivisions)} scroll {F(e.Scrolls[0].ScrollAdd)}");
     foreach (var a in e.Animations) Console.WriteLine($"{indent}  anim {a.Key}: {K(a.Value.Keys)}");
     Console.WriteLine($"{indent}  colorScale {e.ColorScale}");
+    // (z73) each used sampler's undecoded tail (a flag, then the mip settings): research
+    for (int si = 0; si < e.Samplers.Length; si++)
+        if (e.Samplers[si].Used && e.Samplers[si].Rest != null)
+            Console.WriteLine($"{indent}  sampler {si} wrap {e.Samplers[si].WrapU}/{e.Samplers[si].WrapV} filter {e.Samplers[si].Filter} rest [{string.Join(" ", e.Samplers[si].Rest.Select(b => b.ToString("X2")))}] floats {string.Join(" ", Enumerable.Range(0, 5).Select(k => BitConverter.ToSingle(e.Samplers[si].Rest, 1 + 4 * k).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)))}");
     foreach (var a in e.AttributeData) Console.WriteLine($"{indent}  attr {a.Key} ({a.Value.Length} floats): " + string.Join(" ", a.Value.Select((f, i) => $"[{i * 4}]{f:0.###}")));
     for (int i = 0; i < 3; i++)
         if (e.Samplers[i].Used)

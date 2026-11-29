@@ -46,6 +46,10 @@ namespace PokeModelExporter.Scarlet
             public bool OtherSetsMoving;     // with MainClipSetOnly: also the other sets' moving-about, emote, battle and face clips (OtherSetClip)
             public IEnumerable<string> FolderFiles; // every file of the model folder, if known (hash list)
             public Donor Donor;              // another model of the species to inherit from (a Mega's base form), see BorrowClips
+            // More from another game (Sword/SwshImport: Sword/Shield's signature clips and faces): called with the model and
+            // its controller once its clips and locators are final, before scale compensation; what it returns writes more
+            // of actor.json (its "moves"), null = nothing.
+            public Func<ModelData, SvAnimController, Action<JsonWriter>> Extend;
         }
 
         // A model that lends what another lacks (owner 2026-10-19: Legends Z-A's Megas have no idle / sleep / emote
@@ -107,6 +111,10 @@ namespace PokeModelExporter.Scarlet
             Func<string, byte[]> read = file => Archive.Read(folder + file);
 
             var model = TrinityModelReader.Read(entry.ModelPath.Substring(entry.Folder.Length), read, shiny: options.Shiny, locatorFiles: entry.LocatorFiles());
+            // (svm2) which UV set layer 5 / the layer mask / AO read (Slugma's lava: UVIndexLayer5 1), for SvPokemon's layer 5
+            if (SvMaterialBaker.Layer5)
+                try { TrinityModelReader.ReadIntParameters(entry.ModelPath.Substring(entry.Folder.Length), read, model, uvIndices: true); }
+                catch (Exception) { } // (another game's material layout: the first UV set, as before)
             SvAnimController controller = null;
             try { controller = SvAnimController.Read(model.Name, read); }
             catch (Exception) { controller = null; } // an unexpected controller layout: the model still exports
@@ -116,10 +124,12 @@ namespace PokeModelExporter.Scarlet
             if (options.Donor?.Controller?.LookAt != null && controller?.LookAt != null) InheritLookAt(controller.LookAt, options.Donor.Controller.LookAt);
             if (options.Animations && options.MainClipSetOnly && model.Animations.Count > 0 && MainClipSet(model.Animations.Select(a => a.Name)) is char mainSet)
                 KeepLocatorSet(model, mainSet);
+            var more = options.Animations ? options.Extend?.Invoke(model, controller) : null;
             ScaleCompensation.Apply(model); // after the node list is final (locators are expected last before this)
             TranslationOnlyUv(model);
 
-            var baked = SvMaterialBaker.Bake(model, read, engineMaps: true);
+            // ((zs4) textures added from another game, SwshImport.AddMarks: ModelData.ExtraFiles first)
+            var baked = SvMaterialBaker.Bake(model, model.ExtraFiles == null ? read : f => model.ExtraFiles.TryGetValue(f, out var x) ? x : read(f), engineMaps: true);
             Dictionary<string, byte[]> extra = null;
             if (options.ExtraImages)
             {
@@ -149,7 +159,7 @@ namespace PokeModelExporter.Scarlet
                 Model = model,
                 Config = config,
                 Glb = GlbWriter.Write(model, baked.Textures, m => baked.Mappings[m.Name], extra),
-                ActorManifest = ActorManifest.Write(model, entry, config, options.Shiny, controller, options.Donor?.Controller),
+                ActorManifest = ActorManifest.Write(model, entry, config, options.Shiny, controller, options.Donor?.Controller, more),
                 Controller = controller,
                 Read = read,
             };
@@ -167,6 +177,7 @@ namespace PokeModelExporter.Scarlet
             Func<string, byte[]> read = f => readArchive(folder + f);
             if (read(file) == null) return null;
             var model = TrinityModelReader.Read(file, read);
+            if (!props) TrinityModelReader.ReadIntParameters(file, read, model); // (z54: the Effect shader's texture ops, for PokeSim's SvFxModel)
             var tracr = read(model.Name + ".tracr") ?? read(model.Name + "_base.tracr");
             var clips = tracr != null ? TrinityAnimationReader.ClipNamesFromResource(tracr) : new List<string>();
             if (clips.Count == 0 && read(model.Name + ".tranm") != null) clips.Add(model.Name + ".tranm");
@@ -198,7 +209,9 @@ namespace PokeModelExporter.Scarlet
                 if (tracm != null) TrinityCurveReader.Read(tracm, anim);
                 model.Animations.Add(anim);
             }
-            BindRigidMeshes(model);
+            // (z82) segment scale compensation as on Pokemon (before the rigid binding, so it binds at the game's rest pose)
+            if (!props && EffectScaleCompensate) ScaleCompensation.Apply(model);
+            BindRigidMeshes(model, jointRelative: props ? PropsJointRelative : RigidJointRelative);
             if (props) Props(model);
             var baked = SvMaterialBaker.Bake(model, read, baseSize: props);
             // Effect materials without a colour texture (Guillotine's claws, Bind's rings: the game feeds them from
@@ -399,7 +412,30 @@ namespace PokeModelExporter.Scarlet
         // Effect models aren't skinned: each mesh rides the joint of the same name without "_shape" (Maya's
         // "shard1_shape" under "shard1", "pl_cup0_shape1" under "pl_cup01"), its vertices in model space at the bind pose. Bound as skinned meshes with weight 1 on that joint,
         // the clips move them (Earthquake's rock rises and breaks; before, only empty joints moved).
-        static void BindRigidMeshes(ModelData model)
+        // (research, z58) each rigid mesh's binding: both readings and the one chosen (the CLI's `rigidbind`)
+        public static Action<string> RigidBindLog;
+        // (z58) A move effect model's rigid meshes are always held relative to their joint, as a Maya shape is under its
+        // transform (no guess by distance). Earthquake's / Fissure's rock: its 13 shards ride joints that rest with the rock
+        // 0.88 m (0.41 m) under the ground and the clip lifts it to 0, so read as model space the rock rose 0.88 m too high,
+        // already above the floor at its first frame, its top at 1.14 m instead of 0.44 m (Violet: hidden until it pops up,
+        // the target standing in it from the knees; cap_0089_earthquake_1). Hard Press's two left rods (the right ones are the
+        // same mesh data under mirrored joints, so only joint-relative puts both sides alike). Field props keep the old guess.
+        // Off (PokeSim's SwshResearch.SvRigidJointRelative, editor env SV_RIGID_JOINT=0) = the nearer-reading guess, as before.
+        public static bool RigidJointRelative = true;
+        // (z59) Field props converted with their rigid meshes joint-relative too (set per conversion by PokeSim's FxModels for the
+        // Scarlet/Violet battle room, SvRoomStage). a_pl11's door: both panels are the same mesh data, door01_02's joint turned 180
+        // degrees about Y at the door's middle; the guess (no distance between the readings: the joint is at the origin) kept it
+        // in model space, both panels on the left half and the right half of the doorway open. Off = the guess (house props).
+        public static bool PropsJointRelative = false;
+        // (z82) A move effect model's joints keep Maya's segment scale compensation (ScaleCompensation, as Pokemon always had):
+        // a joint's scale moves its children but doesn't scale them. Malignant Chain's chain (ew0919_chain) scales each link
+        // joint of its coil to 1.19 (one branch) / 1.05 (the other) in its clip: multiplied down the 19-link branch that was
+        // 8.2 x at the tip and the coil 6 m wide, huge links in front of the camera where Violet coils small links round the
+        // target (cap_0919, tl 160-210). Field props are left as they were. Off (PokeSim's
+        // SwshResearch.SvEffectModelScaleCompensate, editor env SV_FX_MODEL_SSC=0) = the parents' scale handed down, as before.
+        public static bool EffectScaleCompensate = true;
+
+        static void BindRigidMeshes(ModelData model, bool jointRelative = false)
         {
             if (model.Nodes.Count == 0 || model.Meshes.TrueForAll(m => m.Joints != null)) return;
             int next = 0;
@@ -425,8 +461,16 @@ namespace PokeModelExporter.Scarlet
                 float scale = System.Numerics.Vector3.TransformNormal(System.Numerics.Vector3.UnitX, bind).Length();
                 float asModel = System.Numerics.Vector3.Distance(centre, bind.Translation);
                 float asJoint = System.Numerics.Vector3.Distance(System.Numerics.Vector3.Transform(centre, bind), bind.Translation);
-                if (scale < 0.5f || scale > 2f
-                    || bind.Translation.Length() > 0.05f && asJoint < 0.5f * asModel)
+                bool heuristic = scale < 0.5f || scale > 2f || bind.Translation.Length() > 0.05f && asJoint < 0.5f * asModel;
+                if (RigidBindLog != null)
+                {
+                    var lo = new System.Numerics.Vector3(float.MaxValue); var hi = new System.Numerics.Vector3(float.MinValue);
+                    foreach (var p in mesh.Positions) { var q = System.Numerics.Vector3.Transform(p, bind); lo = System.Numerics.Vector3.Min(lo, q); hi = System.Numerics.Vector3.Max(hi, q); }
+                    var mlo = new System.Numerics.Vector3(float.MaxValue); var mhi = new System.Numerics.Vector3(float.MinValue);
+                    foreach (var p in mesh.Positions) { mlo = System.Numerics.Vector3.Min(mlo, p); mhi = System.Numerics.Vector3.Max(mhi, p); }
+                    RigidBindLog($"{model.Name}\t{mesh.Name}\t{node.Name}\tbindT {bind.Translation}\tscale {scale:0.###}\tasModel {asModel:0.###}\tasJoint {asJoint:0.###}\theuristic {(heuristic ? "joint" : "model")}\tmodelBox {mlo}..{mhi}\tjointBox {lo}..{hi}");
+                }
+                if (heuristic || jointRelative)
                 {
                     for (int i = 0; i < mesh.Positions.Length; i++) mesh.Positions[i] = System.Numerics.Vector3.Transform(mesh.Positions[i], bind);
                     if (mesh.Normals != null)
@@ -731,7 +775,7 @@ namespace PokeModelExporter.Scarlet
             var t = FbTable.Root(data);
             return new SvConfig
             {
-                SizeIndex = t.U8(0),
+                SizeIndex = SvPokeSizes.SizeIndex(data), // (left out of the file = M, the schema's default in the game: SvPokeSizes; read as 0 = S before z55)
                 MinSize = t.F32(1), MaxSize = t.F32(2),
                 InframeVerticalRotYOrigin = t.F32(4), InframeBottomYOffset = t.F32(5), InframeCenterYOffset = t.F32(6),
                 InframeLeftRotation = t.F32(7), InframeRightRotation = t.F32(8),
@@ -749,7 +793,7 @@ namespace PokeModelExporter.Scarlet
     // Times in seconds.
     public static class ActorManifest
     {
-        public static string Write(ModelData model, SvCatalog.Entry entry, SvConfig config, bool shiny, SvAnimController controller = null, SvAnimController donor = null)
+        public static string Write(ModelData model, SvCatalog.Entry entry, SvConfig config, bool shiny, SvAnimController controller = null, SvAnimController donor = null, Action<JsonWriter> extra = null)
         {
             var w = new JsonWriter();
             // A donor's chains and flags cover the clips borrowed from it (SvExporter.BorrowClips).
@@ -885,6 +929,7 @@ namespace PokeModelExporter.Scarlet
                 w.EndObject();
             }
             w.EndObject();
+            extra?.Invoke(w); // (another game's additions: Sword/Shield's signature moves)
             w.EndObject();
             return w.ToString();
         }

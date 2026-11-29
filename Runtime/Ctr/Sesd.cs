@@ -144,10 +144,10 @@ namespace PokeModelExporter.Ctr
             "iiv", "iiib", "iiii", "i", "ii", "", "ibb", "b", "i", "i",
             "ii", "", "bvf", "vf", "bb", "i", "iv", "v", "ibv", "iib",
             "iib", "ibv", "", "iibiiiiiiiiiiviiii", "iiiiiiiiiiiviiii", "vb", "iiviiiiib", "ivbb", "vb", "vb",
-            "iifb", "ivff", "viff", "ivbf", "vvb", "vv", "iviifbfbiifvvb", "ivvviii???????", "fbiif", "i",
+            "iifb", "ivff", "viff", "ivbf", "vvb", "vv", "iviviviviv", "iviviviviv", "fbiif", "i",
             "iib", "", "ivb", "ib", "ivb", "ib", "b", "b", "ib", "iib",
             "iib", "iib", "if", "if", "ib", "", "ii", "ii", "", "i",
-            "", "i", "ib", "ib", "ib", "ib", "iiiiiviiii", "i", "ii", "i",
+            "", "i", "ib", "ib", "ib", "ib", "iiiiiiiiiiii", "i", "ii", "i",
             "i", "i", "i", "b", "i", "", "i", "ii", "", "",
             "iiv", "", "", "", "",
         };

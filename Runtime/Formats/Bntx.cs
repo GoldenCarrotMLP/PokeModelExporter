@@ -24,6 +24,7 @@ namespace PokeModelExporter.Formats
         }
 
         // Number of textures (NX header 0x24) and each one's name (BRTI 0x60 -> u16 length + characters).
+        public static bool Rgb565RedHigh; // (z86) layout 0x07 read with red in the high bits, as before
         public static int Count(byte[] file) => BitConverter.ToInt32(file, 0x24);
 
         public static string Name(byte[] file, int index)
@@ -74,6 +75,14 @@ namespace PokeModelExporter.Formats
             return new Texture { Width = width, Height = height, Format = format, Rgba = rgba, Channels = channels };
         }
 
+        // Whether a BC6H texture is the signed variant (type byte 0x05 FLOAT = SF16; 0x0A UFLOAT = unsigned), as ReadCubeFloat reads it.
+        public static bool Bc6Signed(byte[] file, int index)
+        {
+            long infoPtrs = BitConverter.ToInt64(file, 0x28);
+            int brti = (int)BitConverter.ToInt64(file, (int)infoPtrs + 8 * index);
+            return (BitConverter.ToUInt32(file, brti + 0x1C) & 0xFF) != 0x0A;
+        }
+
         // A BC6H (HDR) texture's first image as linear 16-byte blocks, for tools that decode it (research: lightmaps,
         // light probes; Read doesn't decode BC6H).
         public static byte[] Bc6Blocks(byte[] file, int index, out int width, out int height)
@@ -90,6 +99,49 @@ namespace PokeModelExporter.Formats
             int wBlocks = (width + 3) / 4, hBlocks = (height + 3) / 4;
             return tileMode == 1 ? Slice(file, data, wBlocks * hBlocks * 16) : Deswizzle(file, data, wBlocks, hBlocks, 16, 1 << blockHeightLog2);
         }
+
+        // A BC6H cube map (Sword/Shield's light probes: texture dimension 3, 6 array layers, a mip chain) as linear float RGB:
+        // result[mip][face] = size_mip x size_mip x 3 floats, rows top first as stored, faces in the stored order (+x, -x, +y,
+        // -y, +z, -z). Each layer holds its whole mip chain (layer stride = image size / layers); mip offsets from the mip
+        // pointer array; a mip's block height shrinks with its height (the Tegra rule: halve while the mip's rows of blocks
+        // fit in half a block). The type byte says signed (0x05 FLOAT = SF16, the fields' probes: decoded as unsigned they
+        // came out ~100x too dark) or unsigned (0x0A UFLOAT).
+        public static float[][][] ReadCubeFloat(byte[] file, int index, out int size)
+        {
+            long infoPtrs = BitConverter.ToInt64(file, 0x28);
+            int brti = (int)BitConverter.ToInt64(file, (int)infoPtrs + 8 * index);
+            uint format = BitConverter.ToUInt32(file, brti + 0x1C);
+            if ((format >> 8) != 0x1F) throw new NotSupportedException($"BNTX format layout 0x{format >> 8:X2}, not BC6H");
+            bool signed = (format & 0xFF) != 0x0A;
+            int tileMode = BitConverter.ToUInt16(file, brti + 0x12);
+            int mips = Math.Max(1, (int)BitConverter.ToUInt16(file, brti + 0x16));
+            size = BitConverter.ToInt32(file, brti + 0x24);
+            int layers = Math.Max(1, BitConverter.ToInt32(file, brti + 0x30));
+            int imageSize = BitConverter.ToInt32(file, brti + 0x50);
+            int blockHeightLog2 = BitConverter.ToInt32(file, brti + 0x34) & 7;
+            long mipPtrs = BitConverter.ToInt64(file, brti + 0x70);
+            long base0 = BitConverter.ToInt64(file, (int)mipPtrs);
+            int layerStride = imageSize / layers;
+            var result = new float[mips][][];
+            for (int m = 0; m < mips; m++)
+            {
+                int s = Math.Max(1, size >> m);
+                int blocks = (s + 3) / 4;
+                int bh = blockHeightLog2;
+                while (bh > 0 && Pow2Ceil(blocks) <= (1 << bh) * 8 / 2) bh--;
+                long mipOff = BitConverter.ToInt64(file, (int)mipPtrs + 8 * m) - base0;
+                result[m] = new float[Math.Min(layers, 6)][];
+                for (int f = 0; f < result[m].Length; f++)
+                {
+                    int at = (int)(base0 + (long)f * layerStride + mipOff);
+                    var raw = tileMode == 1 ? Slice(file, at, blocks * blocks * 16) : Deswizzle(file, at, blocks, blocks, 16, 1 << bh);
+                    result[m][f] = Bc6h.Decode(raw, s, s, signed);
+                }
+            }
+            return result;
+        }
+
+        static int Pow2Ceil(int v) { int p = 1; while (p < v) p <<= 1; return p; }
 
         // The texture as a shader samples it: each output channel from its source (Channels). Effect masks rely on
         // it: BC4 masks are (R, R, R, R), two-channel BC5 ones (R, R, R, G) = a fill in red and the shape in green.
@@ -108,6 +160,7 @@ namespace PokeModelExporter.Formats
         static int BytesPerPixel(int layout) => layout switch
         {
             0x02 => 1, // R8
+            0x07 => 2, // R5G6B5 (Sword/Shield's fxpt_*_u textures)
             0x09 => 2, // R8G8
             0x0B => 4, // R8G8B8A8
             0x0C => 4, // B8G8R8A8
@@ -122,6 +175,17 @@ namespace PokeModelExporter.Formats
                 switch (layout)
                 {
                     case 0x02: dst[i * 4] = dst[i * 4 + 1] = dst[i * 4 + 2] = src[i]; dst[i * 4 + 3] = 255; break;
+                    case 0x07:
+                    {
+                        // (z86) Red in the low 5 bits, blue in the high 5 [footage + data]: read the other way G-Max Sandblast's / Max
+                        // Quake's rocks (fxpt_3_rock601_u, x their brown colours) drew dark teal-green where Shield's are brown, and
+                        // the distortion maps' neutral came out (255, 128, 127) instead of (127, 128, 255) (fxpt_0_blur601_u).
+                        // Rgb565RedHigh = true: as before.
+                        int v = src[i * 2] | src[i * 2 + 1] << 8;
+                        byte hi = (byte)(((v >> 11) & 31) * 255 / 31), lo = (byte)((v & 31) * 255 / 31);
+                        dst[i * 4] = Rgb565RedHigh ? hi : lo; dst[i * 4 + 1] = (byte)(((v >> 5) & 63) * 255 / 63); dst[i * 4 + 2] = Rgb565RedHigh ? lo : hi; dst[i * 4 + 3] = 255;
+                        break;
+                    }
                     case 0x09: dst[i * 4] = src[i * 2]; dst[i * 4 + 1] = src[i * 2 + 1]; dst[i * 4 + 3] = 255; break;
                     case 0x0B: Buffer.BlockCopy(src, i * 4, dst, i * 4, 4); break;
                     case 0x0C: dst[i * 4] = src[i * 4 + 2]; dst[i * 4 + 1] = src[i * 4 + 1]; dst[i * 4 + 2] = src[i * 4]; dst[i * 4 + 3] = src[i * 4 + 3]; break;

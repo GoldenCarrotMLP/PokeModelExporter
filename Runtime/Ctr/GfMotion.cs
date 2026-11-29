@@ -18,7 +18,11 @@ namespace PokeModelExporter.Ctr
     //   9 cameras   u32 count, u32 names length, names; per camera u32 flags, u32 0, u32 length, then ten channels:
     //               near, far (cm), vertical field of view (radians), aspect, rotation XYZ (Euler, radians), position
     //               XYZ (cm). Every camera (486) and light (183) section parses exactly.
-    //   6 visibility, 7 material switches (not read yet)
+    //   6 visibility u32 count, u32 names length, mesh names; per mesh one bit per frame (frame count + 1 bits, bit f of
+    //               byte f / 8, low bit first), each mesh's bits padded to whole bytes (2026-11-20: Stormshards' boulder
+    //               flight 6255 hides rock_model_2 / 5 / 6 / 7 for its whole length; the burning shells 6358 drop some at
+    //               their end)
+    //   7 material switches (not read yet)
     // Each channel's 3-bit code (flags >> 3 x channel): 0 not animated, 1 constant 0, 2 constant 1, 3 a float,
     // 4 quantized Hermite keys (u32 count, frames as u8 (<= 255 frames) or u16, aligned to 4, value scale / offset,
     // slope scale / offset, then u16 value + u16 slope per key, each u16 / 65535 x scale + offset), 5 float keys
@@ -47,6 +51,7 @@ namespace PokeModelExporter.Ctr
         public List<CameraTrack> Cameras = new List<CameraTrack>();
         public List<LightTrack> Lights = new List<LightTrack>();
         public List<int> OtherSections = new List<int>();
+        public List<(string Mesh, bool[] Shown)> Visibility = new List<(string, bool[])>();
 
         public static bool IsMotion(byte[] d) => d != null && d.Length > 16 && BitConverter.ToUInt32(d, 0) == 0x00060000;
 
@@ -68,6 +73,7 @@ namespace PokeModelExporter.Ctr
                     case 5: ReadTracks(d, s.At, m, 4, (name, index, curves) => m.Colors.Add(new ColorTrack { Material = name, Index = index, Channels = curves })); break;
                     case 8: ReadLights(d, s.At, m); break;
                     case 9: ReadCameras(d, s.At, m); break;
+                    case 6: ReadVisibility(d, s.At, m); break;
                     default: m.OtherSections.Add(s.Type); break;
                 }
             return m;
@@ -109,6 +115,19 @@ namespace PokeModelExporter.Ctr
                 for (int c = 0; c < 10; c++) t.Channels[c] = ReadCurve(d, ref q, (int)(flags >> (3 * c) & 7), m.FrameCount);
                 m.Cameras.Add(t);
                 p += 12 + length;
+            }
+        }
+
+        static void ReadVisibility(byte[] d, int o, GfMotion m)
+        {
+            int count = BitConverter.ToInt32(d, o), namesLength = BitConverter.ToInt32(d, o + 4);
+            var names = Names(d, o + 8, count);
+            int p = o + 8 + namesLength, bits = m.FrameCount + 1, rowBytes = (bits + 7) / 8;
+            for (int i = 0; i < count; i++, p += rowBytes)
+            {
+                var shown = new bool[bits];
+                for (int f = 0; f < bits && p + (f >> 3) < d.Length; f++) shown[f] = (d[p + (f >> 3)] >> (f & 7) & 1) != 0;
+                m.Visibility.Add((names[i], shown));
             }
         }
 
@@ -182,7 +201,7 @@ namespace PokeModelExporter.Ctr
             }
         }
 
-        // JSON for PokeSim (CtrMotion): {"frames","loop","bones":[{"bone","sx".."tz"}],"uvs":[{"material","unit","su","sv",
+        // JSON for PokeSim (CtrMotion): {"frames","loop","bones":[{"bone","euler" (when flagged),"sx".."tz"}],"uvs":[{"material","unit","su","sv",
         // "rot","tu","tv"}],"colors":[{"material","index","r","g","b","a"}]}; a channel is absent (not animated), a
         // number, or {"f":[frames],"v":[values],"s":[slopes]}.
         public string ToJson()
@@ -191,7 +210,7 @@ namespace PokeModelExporter.Ctr
             w.BeginObject().Name("frames").Value(FrameCount).Name("loop").Value(Loop);
             string[] bone = { "sx", "sy", "sz", "rx", "ry", "rz", "tx", "ty", "tz" }, uv = { "su", "sv", "rot", "tu", "tv" }, col = { "r", "g", "b", "a" };
             w.Name("bones").BeginArray();
-            foreach (var b in Bones) { w.BeginObject().Name("bone").Value(b.Bone); Channels(w, b.Channels, bone); w.EndObject(); }
+            foreach (var b in Bones) { w.BeginObject().Name("bone").Value(b.Bone); if (b.Euler) w.Name("euler").Value(true); Channels(w, b.Channels, bone); w.EndObject(); }
             w.EndArray().Name("uvs").BeginArray();
             foreach (var u in Uvs) { w.BeginObject().Name("material").Value(u.Material).Name("unit").Value(u.Unit); Channels(w, u.Channels, uv); w.EndObject(); }
             w.EndArray().Name("colors").BeginArray();
@@ -207,6 +226,18 @@ namespace PokeModelExporter.Ctr
                 Channels(w, l.Channels, light); w.EndObject();
             }
             w.EndArray();
+            if (Visibility.Count > 0)
+            {
+                // "visibility": [{"mesh", "v": "1100..." (a character per frame)}]
+                w.Name("visibility").BeginArray();
+                foreach (var (mesh, shown) in Visibility)
+                {
+                    var sb = new StringBuilder(shown.Length);
+                    foreach (bool b in shown) sb.Append(b ? '1' : '0');
+                    w.BeginObject().Name("mesh").Value(mesh).Name("v").Value(sb.ToString()).EndObject();
+                }
+                w.EndArray();
+            }
             if (OtherSections.Count > 0) { w.Name("unread").BeginArray(); foreach (int s in OtherSections) w.Value(s); w.EndArray(); }
             w.EndObject();
             return w.ToString();
