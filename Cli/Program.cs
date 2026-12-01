@@ -35,6 +35,7 @@ if (rest[0] == "swsh-fxmodel") return SwshFxModelCommand.Run(rest, rest.Contains
 if (SwshVfxCommands.Handles(rest[0])) return SwshVfxCommands.Run(rest, oodlePath); // Sword/Shield move effects (Cli/SwshVfxCommands.cs)
 if (CtrZRetarget.Handles(rest[0])) return CtrZRetarget.Run(rest, gameFolder, oodlePath); // USUM motions on SV skeletons (Cli/CtrZRetarget.cs, research)
 if (rest[0].StartsWith("swsh-")) return SwshCommands.Run(rest, gameFolder, oodlePath); // Sword/Shield research (Cli/SwshCommands.cs)
+if (rest[0] == "usum-model") return UsumCommands.Model(rest); // usum-model <ultra-sun-moon RomFS> <dex> [form] [gender] [--shiny] --out <dir>: model.glb + actor.json (Cli/UsumCommands.cs)
 if (rest[0] == "usum-person") // usum-person <ultra-sun-moon RomFS> <a/1/7/4 entry> --out <dir>: <model>.glb (the body) + <model>_set.glb + <model>_channels.txt (UsumPeople)
 {
     using var source = PokeModelExporter.Ctr.UsumPeople.Source.Open(rest[1]) ?? throw new InvalidOperationException("no a/1/7/4 in " + rest[1]);
