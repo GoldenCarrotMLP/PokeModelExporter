@@ -39,11 +39,9 @@ static class SwshMoveFxCommand
         // the Max Move's added effect took hold (the weather, the G-Max side fire...: the battle server's effect step 0x8d66300 sets
         // the view command 135's argument 7, which 0x8e7c5d0 turns into "eg%03d_%04d_shock" / "eg%03d_shock"), with the last
         // shockwave on the target and ~100 frames more; written as "<variant>_shock" ("shock" for the plain Max Move).
-        // SWSH_SHOCK=0 leaves them out (as before wave 7).
-        bool shock = Environment.GetEnvironmentVariable("SWSH_SHOCK") != "0";
         var sequenceFiles = game.Folder("battle/waza/sequence", "ew*.bseq")
             .Concat(game.Folder("battle/waza/sequence", "eg*.bseq").Where(kv =>
-                System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileNameWithoutExtension(kv.Key), shock ? @"^eg\d+(?:_\d{4})?(?:_(?:turn|only|shock))?$" : @"^eg\d+(?:_\d{4})?(?:_(?:turn|only))?$")));
+                System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileNameWithoutExtension(kv.Key), @"^eg\d+(?:_\d{4})?(?:_(?:turn|only|shock))?$")));
         foreach (var kv in sequenceFiles)
         {
             string stem = Path.GetFileNameWithoutExtension(kv.Key);
@@ -106,8 +104,8 @@ static class SwshMoveFxCommand
 
         // The Dynamax storm (swsh_gstorm.json, SwshMoveFx.ExportStorm; wave 7): g_effect's particles by entry name; their textures and
         // primitives recorded under "swsh:archive/g_effect/g_effect.gfpak/<name>.ptcl" (the engine reads archive entries by name).
-        // SWSH_GSTORM=0 leaves it out (as before wave 7); only on a whole run.
-        if ((only.Count == 0 || only.Contains(0)) && Environment.GetEnvironmentVariable("SWSH_GSTORM") != "0") // ("0" alone: the storm only)
+        // Only on a whole run.
+        if (only.Count == 0 || only.Contains(0)) // ("0" alone: the storm only)
         {
             Gfpak stormPak = null;
             try { var bytes = game.Read(SwshMoveFx.StormArchive); stormPak = bytes != null ? new Gfpak(bytes, game.Oodle) : null; }
@@ -126,8 +124,8 @@ static class SwshMoveFxCommand
         }
 
         // The Dynamax landing (swsh_dmaxland.json, SwshMoveFx.ExportLand; wave 7, dmaxland): eg_ball01.bseq per land (condition 9)
-        // and eg_land01.bseq, through the moves' writer. SWSH_DMAXLAND=0 leaves it out; only on a whole run (or "0").
-        if ((only.Count == 0 || only.Contains(0)) && Environment.GetEnvironmentVariable("SWSH_DMAXLAND") != "0")
+        // and eg_land01.bseq, through the moves' writer. Only on a whole run (or "0").
+        if (only.Count == 0 || only.Contains(0))
         {
             PokeModelExporter.Sword.Vfx.SwshSequence Seq(string stem)
             {

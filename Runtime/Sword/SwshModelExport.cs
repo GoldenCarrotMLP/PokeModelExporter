@@ -94,9 +94,8 @@ namespace PokeModelExporter.Sword
             AddSvLocators(model);
             // (zs5) the clips' material tracks (alpha, added colour: SwshMaterialTracks; the layer is in the bake already)
             SwshMaterialTracks.Context matTracks = null;
-            if (SwshMaterialTracks.Enabled)
-                try { matTracks = SwshMaterialTracks.Prepare(model, read, pack, same: true); }
-                catch (Exception e) { result.Notes.Add("material tracks left out: " + e.Message); }
+            try { matTracks = SwshMaterialTracks.Prepare(model, read, pack, same: true); }
+            catch (Exception e) { result.Notes.Add("material tracks left out: " + e.Message); }
 
             // ---- Clips ----
             var controller = new SvAnimController();

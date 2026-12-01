@@ -22,11 +22,8 @@ namespace PokeModelExporter.Sword.Vfx
     //       +60 turn (degrees); -1 lets go (Swsh/AttachModel). Before wave 5 played as the locator's 125 copied onto the effect.
     //   30 (0x8f639f0 -> 0x8ecd150): a Pokemon rides a scene model's bone: who, group (-1 lets go), bone (32), +40 / +44 / +48
     //       follow flags, +52 offset (cm), +64 turn (Swsh/RideModel: Moongeist Beam's Lunala on its locator 0-78).
-    // SceneModels = false (SWSH_SCENEMODELS=0): as before wave 5 (no models; 110 as the 125 copy, 125 on a stand-in).
     public static partial class SwshMoveFx
     {
-        public static bool SceneModels = Environment.GetEnvironmentVariable("SWSH_SCENEMODELS") != "0";
-
         sealed class SceneCtx
         {
             public List<SwshSequence.Record> Records;
@@ -116,7 +113,7 @@ namespace PokeModelExporter.Sword.Vfx
                         var m = models.FirstOrDefault(s => s.Side == 0 || o.Side == 0 || s.Side == o.Side) ?? models[0];
                         x.Add(o, r, "Swsh/AttachModel", false).P("Model", m.Name).P("Bone", r.Text(4, 32))
                             .P("FollowPosition", r.Int(36) != 0).P("FollowRotation", r.Int(40) != 0).P("FollowScale", r.Int(44) != 0)
-                            .P("Offset", Metres(r, 48)).P("Rotation", new[] { r.Float(60), XSign * r.Float(64), XSign * r.Float(68) });
+                            .P("Offset", Metres(r, 48)).P("Rotation", new[] { r.Float(60), r.Float(64), r.Float(68) });
                     }
                     return true;
                 }
@@ -130,7 +127,7 @@ namespace PokeModelExporter.Sword.Vfx
                     if (models.Count == 0) return true;
                     x.Add(x.Named(who), r, "Swsh/RideModel", false).P("Model", models[0].Name).P("Bone", r.Text(8, 32))
                         .P("FollowPosition", r.Int(40) != 0).P("FollowRotation", r.Int(44) != 0).P("FollowScale", r.Int(48) != 0)
-                        .P("Offset", Metres(r, 52)).P("Rotation", new[] { r.Float(64), XSign * r.Float(68), XSign * r.Float(72) });
+                        .P("Offset", Metres(r, 52)).P("Rotation", new[] { r.Float(64), r.Float(68), r.Float(72) });
                     return true;
                 }
                 case 123:
@@ -165,7 +162,7 @@ namespace PokeModelExporter.Sword.Vfx
                             .P("SwshEase", 0).P("SwshGameEase", r.Int(16));
                         break;
                     case 129: // = 105 [code 0x8f6d8c0]: degrees, +12 relative, +16 easing
-                        x.Add(o, r, "GameObject/SetRotation", true).P("Rotation", new[] { r.Float(0), XSign * r.Float(4), XSign * r.Float(8) })
+                        x.Add(o, r, "GameObject/SetRotation", true).P("Rotation", new[] { r.Float(0), r.Float(4), r.Float(8) })
                             .P("SwshEase", 0).P("SwshRelative", r.Int(12) == 1).P("SwshGameEase", r.Int(16));
                         break;
                     case 130: // = 106: who, anchor, +8 yaw (degrees), +12 pitch too, +16 easing
@@ -177,7 +174,7 @@ namespace PokeModelExporter.Sword.Vfx
                         break;
                     }
                     case 132: // = 108 [code 0x8f6e2b0]: the second rotation (degrees), +12 relative, +16 easing
-                        x.Add(o, r, "Swsh/EffectTurn", true).P("Rotation", new[] { r.Float(0), XSign * r.Float(4), XSign * r.Float(8) })
+                        x.Add(o, r, "Swsh/EffectTurn", true).P("Rotation", new[] { r.Float(0), r.Float(4), r.Float(8) })
                             .P("Relative", r.Int(12) != 0).P("SwshGameEase", r.Int(16));
                         break;
                     case 155: // = 118 [code 0x8f70f40]: the sine bob on the attach offset

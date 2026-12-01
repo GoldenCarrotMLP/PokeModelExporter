@@ -192,18 +192,16 @@ namespace PokeModelExporter.Scarlet
         // emulator's dumps) translate with the compiler's constants; off until the owner has seen what changes (they draw
         // with the combiner today, as before the translator could read them).
         // (z54: on for Scarlet/Violet's emitters (not Sword/Shield's, SvMoveFx.Swsh): the lit rock / debris programs (Giga Impact's
-        // and Hyper Beam's "rock", colour 0 / 1 black: the combiner drew them black) read their light through program.local;
-        // SV_PROGRAM_LOCALS=0 = left to the combiner as before)
+        // and Hyper Beam's "rock", colour 0 / 1 black: the combiner drew them black) read their light through program.local)
         // Only for the moves' and the battle's own effects (battle_ew / es / ee / etb / eb): the Tera, raid, Mega, evolution and
         // picnic scenes (their 26 dumped dither programs are the case the note above holds for the owner) keep the combiner.
-        public static bool ProgramLocals = Environment.GetEnvironmentVariable("SV_PROGRAM_LOCALS") != "0";
         public static bool ProgramLocalsHere = true; // (set per file by the movefx command)
         const string LocalsOff = "program.local (SvShaderGen.ProgramLocals off)";
 
         static string Locals(string function, NvToHlsl.Result r, byte[] constants)
         {
             if (!r.UsesLocal) return "";
-            if (!ProgramLocals || !ProgramLocalsHere || SvMoveFx.Swsh) throw new NotSupportedException(LocalsOff);
+            if (!ProgramLocalsHere || SvMoveFx.Swsh) throw new NotSupportedException(LocalsOff);
             int n = Math.Max(1, r.LocalCount);
             if (constants == null || constants.Length < 16 * n) throw new NotSupportedException("program.local without the compiler's constants");
             var b = new StringBuilder($"static const uint4 {function}LocalBits[{n}] = {{ ");

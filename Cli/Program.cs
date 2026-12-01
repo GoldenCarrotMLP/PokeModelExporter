@@ -1871,7 +1871,7 @@ switch (rest[0])
                 : kv.Key <= -1000 ? $"effect/battle_ee/ee{-1000 - kv.Key:D3}" : kv.Key < 0 ? $"effect/battle_es/es{-kv.Key:D3}" : null;
             // (z54: program.local and sphere-mapped coordinates only for the moves' and the battle's own effects; z57, owner
             // 2026-11-24: also the Tera scenes (the cinematic and the Tera faint) and the picnic's; the raid, Mega and evolution
-            // scenes stay without. SV_PROGRAM_LOCALS=0 / SV_SPHERE_UV=0 still switch both off everywhere.)
+            // scenes stay without. Their switches SV_PROGRAM_LOCALS / SV_SPHERE_UV were retired on 2026-12-01.)
             SvShaderGen.ProgramLocalsHere = SvMoveFx.MovesAndBattle = kv.Key > -3000 || kv.Key == Tera || kv.Key == TeraDown || kv.Key == Picnic;
             string json = SvMoveFx.Export(kv.Key, timelines, scenes, archive.Read, out int count,
                 (path, name, cx, cy) => { if (!textureSources.ContainsKey(name)) textureSources[name] = (path, cx, cy); },

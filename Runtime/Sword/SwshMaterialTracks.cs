@@ -30,8 +30,7 @@ namespace PokeModelExporter.Sword
     // in: SwshMaterials.Bake), only alpha and the added colour.
     public static class SwshMaterialTracks
     {
-        // Set by the host (PokeSim's SwshResearch.SwshMatTracks; " swshmat<Version>" in the owners' model stamp). Off: as before.
-        public static bool Enabled = true;
+        // Always on since zs5 (" swshmat<Version>" in the owners' model stamp).
         // (zs6 2026-11-28, owner: Behemoth Bash's shield "changes to a lower quality and uglier texture"; then "yes, glow from our own
         // textures") On = zs5's painted maps (the layer baked over the model's UVs from the nearest vertex): research only
         // (PokeSim's SwshResearch.SwshLayerPaint). Off (the default): no map; a palette per layer (BakePalette) that turns the
@@ -201,7 +200,7 @@ namespace PokeModelExporter.Sword
         // A clip's material tracks onto `clip` (frames as the clip's). skip: Sword/Shield materials handled elsewhere (the marks, faces).
         public static void AddTracks(Context ctx, byte[] gfbanm, AnimationData clip, ICollection<string> skip = null)
         {
-            if (!Enabled || ctx == null) return;
+            if (ctx == null) return;
             var channels = SwshReaders.ReadMaterialTracks(gfbanm);
             Keys<float> Changing(string material, string name)
             {

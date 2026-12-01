@@ -95,7 +95,6 @@ namespace PokeModelExporter.Sword
         // (wave 9, gmaxfb3) gfbgpokecfg field 9 (table: 0 locator name, 1 offset vec3 (cm), 2 scale, 3 bool, 4 float) of a model.
         static void CloudConfig(Entry e, SwshGame game, string model)
         {
-            if (Environment.GetEnvironmentVariable("SWSH_CLOUDCFG") == "0") return;
             var path = game.FindFile($"archive/gpokemon/{model}.gfpak");
             if (path == null || !File.Exists(path)) return;
             var pak = new Gfpak(File.ReadAllBytes(path), game.Oodle);
@@ -248,8 +247,7 @@ namespace PokeModelExporter.Sword
             }
             w.EndArray();
             // (wave 7, gmaxmotion; additive: older readers ignore them) battle/data_table/poke_data.prmb's two motion tables:
-            // which attack motion command 23 picks and when it hits (Motions). SWSH_MOTIONS=0 leaves them out.
-            if (Environment.GetEnvironmentVariable("SWSH_MOTIONS") != "0")
+            // which attack motion command 23 picks and when it hits (Motions).
             {
                 List<MotionRow> rows = null;
                 try { rows = Motions(game); } catch (Exception) { rows = null; }

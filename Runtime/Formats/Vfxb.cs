@@ -184,7 +184,7 @@ namespace PokeModelExporter.Formats
                 else if (s.Magic == "GRTF") file.ReadTextures(data, s);
                 else if (s.Magic == "G3PR") file.Primitives = BfresPrimitives.ReadSection(data, s.Pos);
                 else if (s.Magic == "PRMA" && ReadVolumePrimitives) file.ReadPrma(data, s);
-                if (s.Next == uint.MaxValue) break;
+                if (s.Next == uint.MaxValue || s.Next == 0) break; // (0: a broken file would read the same section forever)
                 pos += (int)s.Next;
             }
             return file;
@@ -287,7 +287,7 @@ namespace PokeModelExporter.Formats
                             emitter.AttributeRaw[attr.Magic] = raw;
                         }
                     }
-                    if (attr.Next == uint.MaxValue) break;
+                    if (attr.Next == uint.MaxValue || attr.Next == 0) break; // (0: as the sections' loop in Read)
                     a += (int)attr.Next;
                 }
             }

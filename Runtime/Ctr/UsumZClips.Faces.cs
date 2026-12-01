@@ -35,8 +35,8 @@ namespace PokeModelExporter.Ctr
             public Cells M(int u, int v, Lips l) { Mouth[(u, v)] = l; return this; }
         }
 
-        // By Ultra Sun/Moon model (its root bone's name), cells as drawn in its atlas (H:\PokeSimWork\z23\cells: the cells as
-        // the model shows them, U 1 = the wrapped first column, U 0.5 the middle two).
+        // By Ultra Sun/Moon model (its root bone's name), cells as drawn in its atlas (a research round's
+        // renders of the cells as the model shows them, U 1 = the wrapped first column, U 0.5 the middle two).
         // Most of these atlases share one layout (looked at one by one): eyes U 1 = open / half / shut (a curve) / squeezed
         // (> <), U 0.5 = angry / happy (^ ^) / worried; mouths U 1 = closed / open / wide open / closed, U 0.5 = a small "o" /
         // a frown. Where a model draws a cell otherwise, its entry says so.

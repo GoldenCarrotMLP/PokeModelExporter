@@ -48,9 +48,7 @@ namespace PokeModelExporter.Sword.Vfx
     {
         public const float Unit = 0.01f; // centimetres -> metres
         const int DimTintAfter = 105;
-        public static float XSign = Environment.GetEnvironmentVariable("SWSH_XSIGN") == "-1" ? -1 : 1; // (research toggle: -1 negates x)
         // Key 1 = 3 / 4 (the first target on the player's side / not) kept as Side 3 / 4 (wave 7, wildfire; WriteVariant).
-        public static bool TargetSides = Environment.GetEnvironmentVariable("SWSH_TARGETSIDE") != "0";
         // The battle height (metres) of a species' form, for the form changes the sequences make (command 267: Eternabeam's
         // Eternatus becomes Eternamax, 66 m): set by the caller that has the game open (SwshGame.BattleHeight); null = unknown.
         public static Func<int, int, float> BattleHeightOf;
@@ -188,7 +186,7 @@ namespace PokeModelExporter.Sword.Vfx
         // Scarlet/Violet, whose models and Sword/Shield's clips on them are mirrored the same way (Pyro Ball's ball rides
         // Cinderace's EffWideUse01 at its local +x and the game's shot at 162 shows it over the viewer's left; with x
         // negated it showed on the right).
-        static float[] Metres(SwshSequence.Record r, int at) => new[] { XSign * r.Float(at) * Unit, r.Float(at + 4) * Unit, r.Float(at + 8) * Unit };
+        static float[] Metres(SwshSequence.Record r, int at) => new[] { r.Float(at) * Unit, r.Float(at + 4) * Unit, r.Float(at + 8) * Unit };
 
         // Who (0x8e750e0, jump table 0xa559554) [code, re-read from the dump in wave 5]: 0 the user (ctx+0x16fc), 1 every target
         // in turn (ctx+0x1704 + 4i; singles: the one), 2 ctx+0x1700 (the main target, set beside the user slot: singles' DEF),
@@ -197,13 +195,8 @@ namespace PokeModelExporter.Sword.Vfx
         // > 9 nobody (0xff). Even slots the player's side, odd the foe's (0x8e74400). In a single battle only slots 0 and 1 hold
         // a Pokemon: who 3 = "SLOT0" (the player's side's), who 4 = "SLOT1" (the foe's side's); 5-9 are doubles' slots. (Wave 4
         // read 3 as nobody and 4-9 as 1, 2, 3, 4, 6, 5; wave 5's two readings disagreed, settled from the table's words.)
-        public static bool WhoSlots = Environment.GetEnvironmentVariable("SWSH_WHOSLOTS") != "0"; // (research: "0" = only 0 / 1, as before wave 4)
-        public static bool GaugeAt185 = Environment.GetEnvironmentVariable("SWSH_GAUGE185") != "0"; // (wave 5: the HP gauge at the first 185, the hit; "0" = at the first damage motion, as before)
-        public static bool Wave5Cameras = Environment.GetEnvironmentVariable("SWSH_CAMERAS5") != "0"; // (wave 5: 47's relative / axes, 48 as read, 51, 54; "0" = as before)
-        public static bool Wave5Grade = Environment.GetEnvironmentVariable("SWSH_GRADE5") != "0"; // (wave 5: 348 tweened with its easing, its defaults flag; "0" = at once, as before)
-        public static bool WhoMain = Environment.GetEnvironmentVariable("SWSH_WHO23") != "0"; // (research: "0" = who 2 / 3 dropped, as before wave 5)
-        static string Who(int who) => who == 0 ? "ATK" : who == 1 ? "DEF" : who == 2 && WhoMain ? "DEF" : who == 3 && WhoMain && WhoSlots ? "SLOT0"
-            : who == 4 && WhoSlots ? "SLOT1" : null;
+        static string Who(int who) => who == 0 ? "ATK" : who == 1 ? "DEF" : who == 2 ? "DEF" : who == 3 ? "SLOT0"
+            : who == 4 ? "SLOT1" : null;
 
         // The sequence's anchor ids -> a point on the Pokemon (SV's locator names; MoveFxPlayer.Point falls back to the
         // nearest anchor). Measured from how the moves use them (Docs/swsh-vfx-research.md "Anchors").
@@ -318,7 +311,7 @@ namespace PokeModelExporter.Sword.Vfx
             // the file. Key 1 = 3 / 4 is the target's side, not doubles' (wave 7, wildfire [code: the record matcher 0x8e7f660's
             // key-1 jump table: 1 / 2 = the user (ctx+0x16fc) on the player's side / not, 3 / 4 = the first target (ctx+0x1704,
             // filled by 0x8e7b3c0) on the player's side / not]): kept as "Side" 3 / 4 (MoveFxPlayer.OnThisSide). G-Max Wildfire's
-            // fire column (eg757_0006_01_bullet_fire, 194-289 under 1 = 4) was dropped with them. SWSH_TARGETSIDE=0 drops them again.
+            // fire column (eg757_0006_01_bullet_fire, 194-289 under 1 = 4) was dropped with them.
             var usual = new Dictionary<int, uint>(keys);
             foreach (var r in s.Records)
                 for (int k = 0; k < r.Conditions.Length; k++)
@@ -326,7 +319,7 @@ namespace PokeModelExporter.Sword.Vfx
             bool Possible(SwshSequence.Record r)
             {
                 if (r.Start < from || r.Start > to) return false;
-                if (r.Conditions[1] > (TargetSides ? 4u : 2u)) return false;
+                if (r.Conditions[1] > 4u) return false;
                 for (int k = 0; k < r.Conditions.Length; k++)
                     if (k != 1 && r.Conditions[k] != 0 && (!usual.TryGetValue(k, out var v) || r.Conditions[k] != v)) return false;
                 return true;
@@ -423,11 +416,11 @@ namespace PokeModelExporter.Sword.Vfx
             }
             // (wave 5: the scene models, SwshMoveFx.Scene.cs)
             var scene = new SceneCtx { Records = records, Objects = objects, Named = Named, Add = Add, ParticlesOf = ParticlesOf, Position = Position, From = from, To = to };
-            if (SceneModels) CreateScenes(scene);
+            CreateScenes(scene);
             bool damaged = false;
             foreach (var r in records)
             {
-                if (SceneModels && SceneCommand(scene, r)) continue;
+                if (SceneCommand(scene, r)) continue;
                 switch (r.Command)
                 {
                     case 96: // particle stop
@@ -479,7 +472,7 @@ namespace PokeModelExporter.Sword.Vfx
                         break;
                     case 108: // a second rotation (+0x460, degrees; handler 0x8f692b0): xyz, +12 relative, +16 easing
                         foreach (var o in ParticlesOf(r))
-                            Add(o, r, "Swsh/EffectTurn", ranged: true).P("Rotation", new[] { r.Float(0), XSign * r.Float(4), XSign * r.Float(8) })
+                            Add(o, r, "Swsh/EffectTurn", ranged: true).P("Rotation", new[] { r.Float(0), r.Float(4), r.Float(8) })
                                 .P("Relative", r.Int(12) != 0).P("SwshGameEase", r.Int(16));
                         break;
                     case 118: // a sine bob on the attach offset (+0x3e0; handler 0x8f6ab80): amplitude from / to (cm), phase from / to
@@ -528,7 +521,7 @@ namespace PokeModelExporter.Sword.Vfx
                               // 11 of 11 pairs), 1 = on top of the effect's own (pairs alike or mirrored); "SwshRelative", used on
                               // Sword/Shield's own stage (MoveFxPlayer.SwshStage)
                         foreach (var o in ParticlesOf(r))
-                            Add(o, r, "GameObject/SetRotation", ranged: true).P("Rotation", new[] { r.Float(0), XSign * r.Float(4), XSign * r.Float(8) }).P("SwshEase", 0).P("SwshRelative", r.Int(12) == 1).P("SwshGameEase", r.Int(16)); // (with x negated, turns about y and z go the other way; +16 the game's easing [code: 0x8f688c0], wave 3)
+                            Add(o, r, "GameObject/SetRotation", ranged: true).P("Rotation", new[] { r.Float(0), r.Float(4), r.Float(8) }).P("SwshEase", 0).P("SwshRelative", r.Int(12) == 1).P("SwshGameEase", r.Int(16)); // (as stored: the converter no longer negates x (SWSH_XSIGN retired 2026-12-01); +16 the game's easing [code: 0x8f688c0], wave 3)
                         break;
                     case 106: // face toward who's anchor
                     {
@@ -578,12 +571,12 @@ namespace PokeModelExporter.Sword.Vfx
                         foreach (var o in ParticlesOf(r))
                         {
                             var attach = Add(o, r, "GameObject/AttachTransform").P("Target", target).P("Node", Bone(r.Text(8, 32))).P("Moved", true);
-                            if (r.Int(52) != 0) attach.P("SwshTurnWithBone", true).P("SwshBoneOffset", new[] { XSign * r.Float(40) * Unit, r.Float(44) * Unit, r.Float(48) * Unit });
+                            if (r.Int(52) != 0) attach.P("SwshTurnWithBone", true).P("SwshBoneOffset", new[] { r.Float(40) * Unit, r.Float(44) * Unit, r.Float(48) * Unit });
                             // (wave 7) [code: 0x8ecd550 stores flag 1 / 2 / 3 at +0x19 / +0x1a / +0x1b of the attach; the transform update
                             // 0x8ec9abc takes the rotation from the bone when +0x1b is set, else the target's when +0x19 is; the offset is
                             // added at +0x3e0 in the field's axes whatever the flags] Carried for every record: the offset when not zero
                             // (eg759's FeelerB7 -5 m, eg765's RHand 3 m, ew819 / ew824's Waist +10-20 cm were dropped) and flag 3.
-                            if (r.Float(40) != 0 || r.Float(44) != 0 || r.Float(48) != 0) attach.P("SwshAttachOffset", new[] { XSign * r.Float(40) * Unit, r.Float(44) * Unit, r.Float(48) * Unit });
+                            if (r.Float(40) != 0 || r.Float(44) != 0 || r.Float(48) != 0) attach.P("SwshAttachOffset", new[] { r.Float(40) * Unit, r.Float(44) * Unit, r.Float(48) * Unit });
                             if (r.Int(60) != 0) attach.P("SwshAttachTurn", true);
                         }
                         break;
@@ -594,7 +587,7 @@ namespace PokeModelExporter.Sword.Vfx
                         string target = Who(r.Int(0));
                         if (target == null) break;
                         float sign = r.Conditions[1] == 2 || r.Conditions[1] == 3 ? 1 : -1; // (3: the target on the player's side, so the user on the foe's)
-                        var offset = new[] { XSign * r.Float(4) * Unit, r.Float(8) * Unit, sign * r.Float(12) * Unit };
+                        var offset = new[] { r.Float(4) * Unit, r.Float(8) * Unit, sign * r.Float(12) * Unit };
                         Add(Named(target), r, "GameObject/SetTranslation", ranged: true).P("Target", target).P("Node", "home")
                             .P("Translation", offset).P("TransformType", 1).P("SwshEase", r.Int(28))
                             // (the record as it is, for the Sword/Shield stage frame, MoveFxPlayer.SwshStage: metres. The two
@@ -741,15 +734,14 @@ namespace PokeModelExporter.Sword.Vfx
                         string target = Who(r.Int(0));
                         if (target == null) break;
                         Add(Named(target), r, "Swsh/Reaction").P("Motion", r.Int(4));
-                        if (!GaugeAt185 && target == "DEF" && r.Int(4) == 16 && !damaged) { damaged = true; Add(Named("gauge"), r, "Title/Battle/GaugeDamage"); }
                         break;
                     }
                     case 185: // the hit (wave 5, its handler 0x8f74f80 [code, sweep-b]): the HP gauge drains (0x8e0cbb0) over trunc((end -
                               // start) / 2) game frames (20 when the range is under 2), and with the bool +4 = 0 the hit sound by the
                               // effectiveness (Play_Ba_sys_hit_m / _h / _l) plays; +4 = 1 is silent (wave 3's note had it the other
                               // way). The first one is the move's hit (Behemoth Blade's at 201, 96 frames after its first damage
-                              // motion, which is where the gauge dropped before). GaugeAt185 = false (SWSH_GAUGE185=0) = as before.
-                        if (GaugeAt185 && !damaged)
+                              // motion, which is where the gauge dropped before wave 5).
+                        if (!damaged)
                         {
                             damaged = true;
                             int n = r.End - r.Start < 2 ? 20 : (r.End - r.Start) / 2;
@@ -846,7 +838,7 @@ namespace PokeModelExporter.Sword.Vfx
                         if (r.End > r.Start) c.P("RawEnd", r.End - from);
                         if (eye.All(v => v == 0) && look.All(v => v == 0))
                         {
-                            if (relative || allAxes || !Wave5Cameras) c.P("FovOnly", true);
+                            if (relative || allAxes) c.P("FovOnly", true);
                             else c.P("ZeroPose", true); // (our own stage plays it as the lens only, as before)
                         }
                         break;
@@ -858,7 +850,7 @@ namespace PokeModelExporter.Sword.Vfx
                         // (wave 5, its handler 0x8f5bd80 [code, sweep-b]: who is 2 (the main target) when the word is 1 or 2, else
                         // the user; only the Pokemon's yaw is taken (0x8e85890), not its position: the pose is from the field's
                         // origin, turned by that yaw (+40), mirrored on the player's side (+36), relative (+44), axes (+48..+68).)
-                        if (Wave5Cameras && r.Args.Length >= 72)
+                        if (r.Args.Length >= 72)
                         {
                             var c48 = Add(Named("Camera"), r, "Swsh/Camera", ranged: true).P("Target", r.Int(0) == 1 || r.Int(0) == 2 ? "DEF" : "ATK").P("Node", "origin")
                                 .P("Eye", Metres(r, 4)).P("Look", Metres(r, 16)).P("Fov", r.Float(28)).P("SwshEase", r.Int(32))
@@ -897,7 +889,6 @@ namespace PokeModelExporter.Sword.Vfx
                     case 51: // a camera pose on a field place (0x8f655b0 -> 0x8f5cde0, the place 0x8e855a0): place (0 the mean of the
                              // user's side, its facing; 1 the other side's, + 180; 2 the targets' mean, + 180), eye (+4), look (+16)
                              // (cm), fov (+28, 0 keeps), mirror (+32), turn the offsets by the place's facing (+36), easing (+40)
-                        if (Wave5Cameras)
                             Add(Named("Camera"), r, "Swsh/Camera", ranged: true).P("Target", "ATK").P("Node", "origin").P("Place", r.Int(0))
                                 .P("Eye", Metres(r, 4)).P("Look", Metres(r, 16)).P("Fov", r.Float(28)).P("SwshEase", r.Int(40))
                                 .P("PlaceMirror", r.Int(32) != 0).P("PlaceTurn", r.Int(36) != 0).P("RawEnd", Math.Max(r.End, r.Start) - from);
@@ -905,7 +896,6 @@ namespace PokeModelExporter.Sword.Vfx
                     case 54: // the camera swung round its look point (0x8f65680 -> 0x8f5d1a0, task 0x8eb52d0): angle (degrees, an int), +8
                              // mirror (the angle negated when who (+12) is NOT on the player's side), easing (+16); eye and look taken at
                              // the start, the eye on a level circle round the look point
-                        if (Wave5Cameras)
                             Add(Named("Camera"), r, "Swsh/CameraOrbit", ranged: true).P("Angle", (float)r.Int(0)).P("Mirror", r.Int(8) != 0)
                                 .P("MirrorWho", Who(r.Int(12)) ?? "ATK").P("SwshGameEase", r.Int(16)).P("RawEnd", Math.Max(r.End, r.Start) - from);
                         break;
@@ -995,14 +985,14 @@ namespace PokeModelExporter.Sword.Vfx
                         // (Read across all 158 uses: the neutral grade is 1 1 1 / 0 0 0 / 1 1 1 / 6500; word 11 is set on 7
                         // neutral ones and Surging Strikes' negative flash at 48-51.)
                     {
-                        var grade = Add(Named("Screen"), r, "Swsh/ColorGrade", ranged: Wave5Grade)
+                        var grade = Add(Named("Screen"), r, "Swsh/ColorGrade", ranged: true)
                             .P("Gain", new[] { r.Float(0), r.Float(4), r.Float(8) }).P("Lift", new[] { r.Float(12), r.Float(16), r.Float(20) })
                             .P("Gamma", new[] { r.Float(24), r.Float(28), r.Float(32) }).P("Kelvin", r.Float(36)).P("Negative", r.Int(44) != 0);
                         // (wave 5, its handler 0x8f7a400 [code, sweep-b]: gain -> +0x64, lift -> +0x4c, +24 / +28 / +32 -> +0x60 /
                         // +0x58 / +0x5c (which of them is red is not read: MoveFxPlayer.SwshGammaOrder), K -> +0x74, +40 -> +0x70, the
                         // negative byte +0x80 at once; +48 the easing, the rest tweened from where the grade is over trunc(d / 2)
                         // game frames; +56 = the stage's own (neutral) grade instead of the record's)
-                        if (Wave5Grade && r.Args.Length >= 60)
+                        if (r.Args.Length >= 60)
                         {
                             grade.P("SwshGameEase", r.Int(48)).P("RawEnd", Math.Max(r.End, r.Start) - from);
                             if (r.Int(56) != 0) grade.P("Defaults", true);

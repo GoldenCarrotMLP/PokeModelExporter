@@ -23,8 +23,8 @@ namespace PokeModelExporter.Ctr
     //   bag bones, EffBall under RHand; 60-110 bones. Rest Euler angles read X first (as the Pokemon of a/0/9/4: CtrTrainer.Bake).
     //   Faces: texture atlases (the Eye material, on many the Mouth too), the cell picked by unit 0's UV translation, which
     //   every battle motion keys (CtrPokemon's faces work the same way).
-    //   Battle motion slots, read from renders of every slot with its face (usp1, H:\PokeSimWork\usp1\research and
-    //   film1_sheet.png): 0 the intro pose (26 frames: eyes shut, then open and ready), 1 the throw (48), 2 the recall (70: an
+    //   Battle motion slots, read from renders of every slot with its face (usp1, a research
+    //   round's renders and contact sheet): 0 the intro pose (26 frames: eyes shut, then open and ready), 1 the throw (48), 2 the recall (70: an
     //   arm out, a smile), 3 a held reaction loop (40: a hand on the head, the face on one cell all along, Hau's sheepish grin:
     //   the loss), 4 the stance loop (40, the rest face), 5 a thinking idle (75-90: arms crossed, eyes shut, then a smile), 10 a
     //   quicker throw (35), 15 a point forward (44, the rest face: the order), and on the 21 story characters 6 / 7 / 8 (77 /

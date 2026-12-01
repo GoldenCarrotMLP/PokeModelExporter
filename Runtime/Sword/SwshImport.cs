@@ -114,7 +114,7 @@ namespace PokeModelExporter.Sword
             var marks = Marks ? AddMarks(sv, pack, map, result) : null; // (zs4)
             // (zs5) every carried clip's material tracks (SwshMaterialTracks), the marks' materials left to MarkTracks
             SwshMaterialTracks.Context mats = null;
-            if (SwshMaterialTracks.Enabled && pack.ModelFile != null)
+            if (pack.ModelFile != null)
                 try { mats = result.Materials = SwshMaterialTracks.Prepare(sv, SwshModelReader.Read(pack.ModelFile, pack.Model), pack, same: false); }
                 catch (Exception e) { result.Notes.Add("material tracks left out: " + e.Message); }
             var markMaterials = marks?.Select(m => m.SwMaterial).ToList();
@@ -367,32 +367,24 @@ namespace PokeModelExporter.Sword
                     float first = uvKeys.Min(k => { for (int i = 1; i < k.Values.Length; i++) if (Math.Abs(k.Values[i] - k.Values[0]) > 1e-3f) return k.Times[i - 1]; return float.MaxValue; });
                     float half = mark.Mirrored ? 0.5f : 1;
                     // (the unfolded texture's game origin sits at v 0.5: SvMaterialBaker.Unfold's rows run top-down, the game's v bottom-up)
-                    Keys<float> Scaled(Keys<float> k, float fallback, float add = 0) => k == null ? new Keys<float> { Times = new[] { 0f }, Values = new[] { fallback * half + add } }
-                        : new Keys<float> { Times = k.Times, Values = k.Values.Select(v => v * half + add).ToArray() };
                     clip.VisibilityTracks.Add(new VisibilityTrackData { Mesh = mark.SvMesh, Keys = new Keys<bool> { Times = new[] { 0f, first }, Values = new[] { false, true } } });
-                    if (SwshMaterialTracks.Enabled)
+                    // (zs5) the game samples at (uv - translation) x scale, so the offset is -translation x scale (zs4 had + translation
+                    // unscaled: Lunala's ColorUVTranslateV 0 -> 0.106 put the end's light 0.15 of the texture off its corner, the
+                    // wings' upper halves stayed dark at Shield's 310-330)
+                    var uvTimes = new[] { su, sv2, tu, tv }.Where(k => k != null).SelectMany(k => k.Times).Distinct().OrderBy(t => t).ToArray();
+                    float At(Keys<float> k, float t, float fallback)
                     {
-                        // (zs5) the game samples at (uv - translation) x scale, so the offset is -translation x scale (zs4 had + translation
-                        // unscaled: Lunala's ColorUVTranslateV 0 -> 0.106 put the end's light 0.15 of the texture off its corner, the
-                        // wings' upper halves stayed dark at Shield's 310-330)
-                        var uvTimes = new[] { su, sv2, tu, tv }.Where(k => k != null).SelectMany(k => k.Times).Distinct().OrderBy(t => t).ToArray();
-                        float At(Keys<float> k, float t, float fallback)
-                        {
-                            if (k == null || k.Times.Length == 0) return fallback;
-                            if (t <= k.Times[0]) return k.Values[0];
-                            for (int i = 1; i < k.Times.Length; i++)
-                                if (t < k.Times[i]) return k.Values[i - 1] + (k.Values[i] - k.Values[i - 1]) * (t - k.Times[i - 1]) / (k.Times[i] - k.Times[i - 1]);
-                            return k.Values[k.Values.Length - 1];
-                        }
-                        Keys<float> Of(Func<float, float> f) => new Keys<float> { Times = uvTimes, Values = uvTimes.Select(f).ToArray() };
-                        clip.MaterialTracks.Add(new MaterialTrackData { Mesh = mark.SvMesh, Material = mark.SvMaterial, Parameter = "UVScaleOffset",
-                            R = Of(t => At(su, t, mark.ScaleU) * half), G = Of(t => At(sv2, t, mark.ScaleV) * half),
-                            B = Of(t => -At(tu, t, 0) * At(su, t, mark.ScaleU) * half),
-                            A = Of(t => -At(tv, t, 0) * At(sv2, t, mark.ScaleV) * half + (mark.Mirrored ? 0.5f : 0)) });
-                        continue;
+                        if (k == null || k.Times.Length == 0) return fallback;
+                        if (t <= k.Times[0]) return k.Values[0];
+                        for (int i = 1; i < k.Times.Length; i++)
+                            if (t < k.Times[i]) return k.Values[i - 1] + (k.Values[i] - k.Values[i - 1]) * (t - k.Times[i - 1]) / (k.Times[i] - k.Times[i - 1]);
+                        return k.Values[k.Values.Length - 1];
                     }
+                    Keys<float> Of(Func<float, float> f) => new Keys<float> { Times = uvTimes, Values = uvTimes.Select(f).ToArray() };
                     clip.MaterialTracks.Add(new MaterialTrackData { Mesh = mark.SvMesh, Material = mark.SvMaterial, Parameter = "UVScaleOffset",
-                        R = Scaled(su, mark.ScaleU), G = Scaled(sv2, mark.ScaleV), B = Scaled(tu, 0), A = Scaled(tv, 0, mark.Mirrored ? 0.5f : 0) });
+                        R = Of(t => At(su, t, mark.ScaleU) * half), G = Of(t => At(sv2, t, mark.ScaleV) * half),
+                        B = Of(t => -At(tu, t, 0) * At(su, t, mark.ScaleU) * half),
+                        A = Of(t => -At(tv, t, 0) * At(sv2, t, mark.ScaleV) * half + (mark.Mirrored ? 0.5f : 0)) });
                     continue;
                 }
                 var a = Ch("ConstantAlpha");

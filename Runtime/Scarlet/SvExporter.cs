@@ -420,7 +420,7 @@ namespace PokeModelExporter.Scarlet
         // already above the floor at its first frame, its top at 1.14 m instead of 0.44 m (Violet: hidden until it pops up,
         // the target standing in it from the knees; cap_0089_earthquake_1). Hard Press's two left rods (the right ones are the
         // same mesh data under mirrored joints, so only joint-relative puts both sides alike). Field props keep the old guess.
-        // Off (PokeSim's SwshResearch.SvRigidJointRelative, editor env SV_RIGID_JOINT=0) = the nearer-reading guess, as before.
+        // Off = the nearer-reading guess, as before (PokeSim's switch for it, SV_RIGID_JOINT, was retired on 2026-12-01).
         public static bool RigidJointRelative = true;
         // (z59) Field props converted with their rigid meshes joint-relative too (set per conversion by PokeSim's FxModels for the
         // Scarlet/Violet battle room, SvRoomStage). a_pl11's door: both panels are the same mesh data, door01_02's joint turned 180
@@ -431,8 +431,8 @@ namespace PokeModelExporter.Scarlet
         // a joint's scale moves its children but doesn't scale them. Malignant Chain's chain (ew0919_chain) scales each link
         // joint of its coil to 1.19 (one branch) / 1.05 (the other) in its clip: multiplied down the 19-link branch that was
         // 8.2 x at the tip and the coil 6 m wide, huge links in front of the camera where Violet coils small links round the
-        // target (cap_0919, tl 160-210). Field props are left as they were. Off (PokeSim's
-        // SwshResearch.SvEffectModelScaleCompensate, editor env SV_FX_MODEL_SSC=0) = the parents' scale handed down, as before.
+        // target (cap_0919, tl 160-210). Field props are left as they were. Off = the parents'
+        // scale handed down, as before (PokeSim's switch for it was retired on 2026-12-01; the CLI's fxmodel still reads SV_FX_MODEL_SSC=0).
         public static bool EffectScaleCompensate = true;
 
         static void BindRigidMeshes(ModelData model, bool jointRelative = false)
