@@ -3,3 +3,7 @@ obj/
 .vs/
 *.user
 .build/
+
+# a stray "C:" folder a Windows tool made from a mangled path (the colon became U+F03A)
+/C/
+/C.meta
