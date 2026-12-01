@@ -55,18 +55,22 @@ namespace PokeModelExporter.Scarlet
             }
         }
 
-        // TrackMaterialValueList { values: [TrackMaterialValue { time, value, ... }] }
+        // TrackMaterialValueList { values: [TrackMaterialValue { time, value, _, _, interpolation }] }
+        // (mag1 2026-11-30) interpolation: 1 = linear to the next key; absent (0) = the value held until the next key. Read from
+        // the two copies of Iono's gym02_act01 (her Magnemite hair clips' eye cell, UVScaleOffset.w): tr0240_electricity keys
+        // 0:1, 9:1, 10:5, 139:5, 140:1 all with 1; tr0241_electricity keys 0:1, 10:5, 140:1 with none: the same switches.
         static Keys<float> Values(FbTable list)
         {
             if (list.IsNull) return null;
             var v = list.Vector(0);
             if (v.IsNull || v.Length == 0) return null;
-            var keys = new Keys<float> { Times = new float[v.Length], Values = new float[v.Length] };
+            var keys = new Keys<float> { Times = new float[v.Length], Values = new float[v.Length], Linear = new bool[v.Length] };
             for (int i = 0; i < v.Length; i++)
             {
                 var e = v.Table(i);
                 keys.Times[i] = e.F32(0);
                 keys.Values[i] = e.F32(1);
+                keys.Linear[i] = e.U8(4) == 1;
             }
             return keys;
         }

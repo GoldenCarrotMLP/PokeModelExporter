@@ -89,6 +89,24 @@ static class SwshCommands
             }
             return 0;
         }
+        if (rest[0] == "swsh-person") // swsh-person <sword-shield folder> <id, e.g. tr0002_00_friend> --out <dir>: <id>.glb (the body) + <id>_set.glb (skeleton + battle clips) + <id>_channels.txt (SwshPeople)
+        {
+            using var game = SwshGame.TryOpen(rest[1], oodlePath) ?? throw new InvalidOperationException("no Sword/Shield files in " + rest[1]);
+            string id = rest[2], dir = rest[rest.IndexOf("--out") + 1];
+            Directory.CreateDirectory(dir);
+            var body = SwshPeople.ExportBody(game, id) ?? throw new InvalidOperationException("no model " + id);
+            File.WriteAllBytes(Path.Combine(dir, id + ".glb"), body.Glb);
+            foreach (var n in body.Notes) Console.WriteLine("body: " + n);
+            Console.WriteLine($"body {body.Glb.Length / 1024} KB");
+            var set = SwshPeople.ExportSet(game, id);
+            if (set == null) { Console.WriteLine("no battle set"); return 0; }
+            File.WriteAllBytes(Path.Combine(dir, id + "_set.glb"), set.Glb);
+            using var w = new StreamWriter(Path.Combine(dir, id + "_channels.txt"));
+            foreach (var kv in set.Channels) w.WriteLine($"{kv.Key}\t{kv.Value.Frames}\t{string.Join(",", kv.Value.Names)}");
+            foreach (var n in set.Notes) Console.WriteLine("set: " + n);
+            Console.WriteLine($"set {set.Glb.Length / 1024} KB, {set.Channels.Count} clips: {string.Join(", ", set.Channels.Keys)}");
+            return 0;
+        }
         if (rest[0] == "swsh-signatures") // swsh-signatures <sword-shield folder> [--out <file.json>]: the signature-move index
         {
             using var game = SwshGame.TryOpen(rest[1], oodlePath) ?? throw new InvalidOperationException("no Sword/Shield files in " + rest[1]);

@@ -21,8 +21,11 @@ namespace PokeModelExporter.Scarlet
         // read(path relative to the model folder) -> bytes, or null when missing.
         // locatorFiles: effect-locator skeletons to attach (paths relative to the model folder).
         // lod: which mesh file of the .trmdl (0 = full detail; see LodCount).
+        // morphs: read the blend shapes too (people's faces: MeshData.Morphs), and leave a mesh's dense blend-shape streams
+        // out of its vertices (without it they are read as more of the same attributes and the last shape wins: a person's
+        // eyelashes and teeth stood in their demo_01 pose). Off for Pokemon, whose conversion stays as it was.
         public static ModelData Read(string trmdlName, Func<string, byte[]> read, bool shiny = false, int lod = 0,
-            IEnumerable<string> locatorFiles = null)
+            IEnumerable<string> locatorFiles = null, bool morphs = false)
         {
             var model = new ModelData { Name = Path.GetFileNameWithoutExtension(trmdlName) };
             var mdl = FbTable.Root(Require(read, trmdlName));
@@ -60,7 +63,7 @@ namespace PokeModelExporter.Scarlet
                 if (lod > 0) model.Name += "_lod" + lod;
                 var msh = FbTable.Root(Require(read, trmsh));
                 var mbf = FbTable.Root(Require(read, msh.String(2)));
-                ReadMeshes(msh, mbf, model);
+                ReadMeshes(msh, mbf, model, morphs);
             }
             return model;
         }
@@ -245,7 +248,7 @@ namespace PokeModelExporter.Scarlet
 
         enum Attr { Position = 1, Normal = 2, Tangent = 3, Binormal = 4, Color = 5, TexCoord = 6, BlendIndices = 7, BlendWeights = 8 }
 
-        static void ReadMeshes(FbTable msh, FbTable mbf, ModelData model)
+        static void ReadMeshes(FbTable msh, FbTable mbf, ModelData model, bool morphs = false)
         {
             var shapes = msh.Vector(1);
             var buffers = mbf.Vector(1);
@@ -259,7 +262,11 @@ namespace PokeModelExporter.Scarlet
                 var streams = shape.Vector(3);
                 var vertexBuffers = buffer.Vector(1);
                 int vertexCount = -1;
-                for (int k = 0; k < streams.Length; k++)
+                // Dense blend shapes (MeshShape field 11, PokeDocs "vis_shapes": index + name per shape) are streams of their
+                // own after the mesh's (position + two half4 limits each, stride 28).
+                var dense = shape.Vector(11);
+                int baseStreams = morphs && !dense.IsNull && dense.Length > 0 && dense.Length < streams.Length ? streams.Length - dense.Length : streams.Length;
+                for (int k = 0; k < baseStreams; k++)
                 {
                     var stream = streams.Table(k);
                     var sizes = stream.Vector(1);
@@ -290,8 +297,107 @@ namespace PokeModelExporter.Scarlet
                     }
                     mesh.SubMeshes.Add(new SubMeshData { Material = info.String(3), Indices = indices });
                 }
+                if (morphs && mesh.Positions != null) ReadMorphs(shape, buffer, streams, vertexBuffers, baseStreams, mesh);
                 model.Meshes.Add(mesh);
             }
+        }
+
+        // ---- Blend shapes (people's faces) ----
+        // Two encodings (PokeDocs SV/Flatbuffers/model/trmsh.fbs, trmbf.fbs):
+        //   dense: MeshShape.vis_shapes (field 11) names one extra vertex stream each, the shape's ABSOLUTE positions of every
+        //          vertex ("eye_close_m2_eyelash_mesh_shape");
+        //   sparse: MeshShape.morph_shape (field 14), groups of shapes over some vertices: data[0] the vertex indices (USER_ID,
+        //          R_32_INT), data[k] shape k's position OFFSETS (+ two half4 limits), metadata names them by morph_index
+        //          ("mouth_a_m1_face_mesh_shape"); their bytes in Buffer.morphs (trmbf field 2), one entry per group, one
+        //          buffer per data entry.
+        // The _m<n>_ in a name is the face region, as the clips' __blendShape tracks call it: m1 mouth, m2 the left eye (its
+        // eyelash mesh sits at +X, the character's left), m3 the right eye, m4 the eyebrows. Kept as "region:shape".
+        static readonly System.Text.RegularExpressions.Regex MorphName = new System.Text.RegularExpressions.Regex(@"^(.+)_m(\d+)_");
+
+        public static string MorphRegion(int m) => m == 1 ? "mouth" : m == 2 ? "eye_l" : m == 3 ? "eye_r" : m == 4 ? "eyebrow" : "m" + m;
+
+        static string MorphTargetName(string raw)
+        {
+            var match = MorphName.Match(raw ?? "");
+            return match.Success ? MorphRegion(int.Parse(match.Groups[2].Value)) + ":" + match.Groups[1].Value : raw;
+        }
+
+        static void ReadMorphs(FbTable shape, FbTable buffer, FbVector streams, FbVector vertexBuffers, int baseStreams, MeshData mesh)
+        {
+            int count = mesh.Positions.Length;
+            var targets = new List<MorphTargetData>();
+            var dense = shape.Vector(11);
+            for (int k = 0; !dense.IsNull && k < dense.Length && baseStreams + k < streams.Length; k++)
+            {
+                var stream = streams.Table(baseStreams + k);
+                int stride = (int)stream.Vector(1).Table(0).U32(0);
+                var bytes = vertexBuffers.Table(baseStreams + k).Vector(0).Bytes();
+                if (stride <= 0 || bytes.Count / stride != count) continue;
+                int offset = PositionOffset(stream.Vector(0), out uint type);
+                if (offset < 0) continue;
+                var indices = new List<int>();
+                var deltas = new List<Vector3>();
+                for (int v = 0; v < count; v++)
+                {
+                    var p = Decode(bytes.Array, bytes.Offset + v * stride + offset, type);
+                    var d = new Vector3(p.X, p.Y, p.Z) - mesh.Positions[v];
+                    if (d.LengthSquared() > 1e-14f) { indices.Add(v); deltas.Add(d); }
+                }
+                targets.Add(new MorphTargetData { Name = MorphTargetName(dense.Table(k).String(1)), Indices = indices.ToArray(), Deltas = deltas.ToArray() });
+            }
+            var groups = shape.Vector(14);
+            var groupBuffers = buffer.Vector(2);
+            for (int g = 0; !groups.IsNull && g < groups.Length && !groupBuffers.IsNull && g < groupBuffers.Length; g++)
+            {
+                var group = groups.Table(g);
+                var data = group.Vector(0);
+                var meta = group.Vector(1);
+                var bufs = groupBuffers.Table(g).Vector(0);
+                if (data.IsNull || data.Length < 2 || bufs.IsNull || bufs.Length < data.Length) continue;
+                var ib = bufs.Table(0).Vector(0).Bytes();
+                int n = ib.Count / 4;
+                var idx = new int[n];
+                bool inside = n > 0;
+                for (int i = 0; i < n; i++)
+                {
+                    idx[i] = BitConverter.ToInt32(ib.Array, ib.Offset + 4 * i);
+                    if (idx[i] >= count) inside = false; // (-1: an unused slot, left out when written)
+                }
+                if (!inside) continue;
+                for (int m = 0; !meta.IsNull && m < meta.Length; m++)
+                {
+                    var entry = meta.Table(m);
+                    int at = (int)entry.U32(0);
+                    if (at <= 0 || at >= data.Length) continue;
+                    var accessors = data.Table(at);
+                    int stride = (int)accessors.Vector(1).Table(0).U32(0);
+                    var bytes = bufs.Table(at).Vector(0).Bytes();
+                    int offset = PositionOffset(accessors.Vector(0), out uint type);
+                    if (offset < 0 || stride <= 0 || bytes.Count / stride != n) continue;
+                    var deltas = new Vector3[n];
+                    for (int i = 0; i < n; i++)
+                    {
+                        var p = Decode(bytes.Array, bytes.Offset + i * stride + offset, type);
+                        deltas[i] = new Vector3(p.X, p.Y, p.Z);
+                    }
+                    targets.Add(new MorphTargetData { Name = MorphTargetName(entry.String(1)), Indices = (int[])idx.Clone(), Deltas = deltas });
+                }
+            }
+            if (targets.Count > 0) mesh.Morphs = targets;
+        }
+
+        // The POSITION accessor among a stream's (VertexAccessor / MorphAccessor: attribute 1 in field 1; type field 3; offset field 4).
+        static int PositionOffset(FbVector accessors, out uint type)
+        {
+            type = 0;
+            for (int a = 0; !accessors.IsNull && a < accessors.Length; a++)
+            {
+                var acc = accessors.Table(a);
+                if (acc.U32(1) != 1) continue;
+                type = acc.U32(3);
+                return (int)acc.U32(4);
+            }
+            return -1;
         }
 
         static void ReadAttribute(MeshData mesh, FbTable accessor, ArraySegment<byte> data, int stride, int count)

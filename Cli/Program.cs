@@ -35,6 +35,25 @@ if (rest[0] == "swsh-fxmodel") return SwshFxModelCommand.Run(rest, rest.Contains
 if (SwshVfxCommands.Handles(rest[0])) return SwshVfxCommands.Run(rest, oodlePath); // Sword/Shield move effects (Cli/SwshVfxCommands.cs)
 if (CtrZRetarget.Handles(rest[0])) return CtrZRetarget.Run(rest, gameFolder, oodlePath); // USUM motions on SV skeletons (Cli/CtrZRetarget.cs, research)
 if (rest[0].StartsWith("swsh-")) return SwshCommands.Run(rest, gameFolder, oodlePath); // Sword/Shield research (Cli/SwshCommands.cs)
+if (rest[0] == "usum-person") // usum-person <ultra-sun-moon RomFS> <a/1/7/4 entry> --out <dir>: <model>.glb (the body) + <model>_set.glb + <model>_channels.txt (UsumPeople)
+{
+    using var source = PokeModelExporter.Ctr.UsumPeople.Source.Open(rest[1]) ?? throw new InvalidOperationException("no a/1/7/4 in " + rest[1]);
+    int entry = int.Parse(rest[2]);
+    string dir = rest[rest.IndexOf("--out") + 1], name = PokeModelExporter.Ctr.UsumPeople.ModelName(source, entry) ?? "e" + entry;
+    Directory.CreateDirectory(dir);
+    var body = PokeModelExporter.Ctr.UsumPeople.ExportBody(source, entry) ?? throw new InvalidOperationException("no model in entry " + entry);
+    File.WriteAllBytes(Path.Combine(dir, name + ".glb"), body.Glb);
+    foreach (var n in body.Notes) Console.WriteLine("body: " + n);
+    Console.WriteLine($"{name}: body {body.Glb.Length / 1024} KB");
+    var set = PokeModelExporter.Ctr.UsumPeople.ExportSet(source, entry);
+    if (set == null) { Console.WriteLine("no battle set"); return 0; }
+    File.WriteAllBytes(Path.Combine(dir, name + "_set.glb"), set.Glb);
+    using var w = new StreamWriter(Path.Combine(dir, name + "_channels.txt"));
+    foreach (var kv in set.Channels) w.WriteLine($"{kv.Key}\t{kv.Value.Frames}\t{string.Join(",", kv.Value.Names)}");
+    foreach (var n in set.Notes) Console.WriteLine("set: " + n);
+    Console.WriteLine($"set {set.Glb.Length / 1024} KB, {set.Channels.Count} clips: {string.Join(", ", set.Channels.Keys)}");
+    return 0;
+}
 
 if (rest[0] == "texture") // texture <file.bntx> <out.png> [--normal]: decode a local BNTX file (no game folder needed)
 {
@@ -1227,6 +1246,40 @@ switch (rest[0])
         File.WriteAllBytes(outFile, glb);
         Console.WriteLine($"{names.Count} clips, {glb.Length / 1024} KB -> {outFile}");
         foreach (var n in names) Console.WriteLine("  " + n);
+        break;
+    }
+    case "person": // person <model path, e.g. chara/model_uq/tr0040_friend/tr0040_00.trmdl> --out <file.glb>: a person's body with its face's blend shapes (PokeSim's Scarlet/Violet trainers)
+    {
+        int o = rest.IndexOf("--out");
+        var glb = SvExporter.ExportPerson(archive.Read, rest[1]);
+        if (glb == null) { Console.Error.WriteLine("not found: " + rest[1]); return 1; }
+        string outFile = Path.GetFullPath(o >= 0 ? rest[o + 1] : "person.glb");
+        File.WriteAllBytes(outFile, glb);
+        Console.WriteLine($"{glb.Length / 1024} KB -> {outFile}");
+        break;
+    }
+    case "za-person": // za-person <model path, e.g. ik_chara/model_uq/tr0021_00_co_boss/tr0021_00.trmdl | a people's set, e.g. cc0003_adl_m> --out <dir> (with --game <legends-za>): <id>.glb (the body) + <id>_set.glb + <id>_channels.txt (ZaPeople)
+    {
+        string dir = rest[rest.IndexOf("--out") + 1];
+        Directory.CreateDirectory(dir);
+        var source = rest[1].EndsWith(".trmdl") ? ZaPeople.SourceFor(rest[1]) : ZaPeople.PeopleSource(rest[1]);
+        if (source == null) { Console.Error.WriteLine("not a Legends Z-A person or set: " + rest[1]); return 1; }
+        bool own = ZaPeople.HasBattleSet(archive.Read, source);
+        if (rest[1].EndsWith(".trmdl"))
+        {
+            var body = ZaPeople.ExportBody(archive.Read, rest[1], own ? source : null);
+            if (body == null) { Console.Error.WriteLine("not found: " + rest[1]); return 1; }
+            File.WriteAllBytes(Path.Combine(dir, source.Name + ".glb"), body.Glb);
+            foreach (var n in body.Notes) Console.WriteLine("body: " + n);
+            Console.WriteLine($"{source.Name}: body {body.Glb.Length / 1024} KB");
+        }
+        var set = own ? ZaPeople.ExportSet(archive.Read, source) : null;
+        if (set == null) { Console.WriteLine("no battle set"); break; }
+        File.WriteAllBytes(Path.Combine(dir, source.Name + "_set.glb"), set.Glb);
+        using (var w = new StreamWriter(Path.Combine(dir, source.Name + "_channels.txt")))
+            foreach (var kv in set.Channels) w.WriteLine($"{kv.Key}	{kv.Value.Frames}	{string.Join(",", kv.Value.Names)}	moving {(set.Moving.TryGetValue(kv.Key, out var mv) ? mv.Count : 0)}");
+        foreach (var n in set.Notes) Console.WriteLine("set: " + n);
+        Console.WriteLine($"set {set.Glb.Length / 1024} KB, {set.Channels.Count} clips: {string.Join(", ", set.Channels.Keys)}");
         break;
     }
     case "fxmodel": // fxmodel <model path in the archive> [--props] --out <file.glb>: a move's effect model (Earthquake's rocks...); --props: as PokeSim's HouseProps converts a field prop

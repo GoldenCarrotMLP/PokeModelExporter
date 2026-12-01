@@ -129,7 +129,7 @@ namespace PokeModelExporter.Export
             foreach (var n in model.Nodes) maxJoint = Math.Max(maxJoint, n.SkinIndex);
             if (maxJoint >= 0)
             {
-                var world = WorldMatrices(model);
+                var world = model.BindWorld != null && model.BindWorld.Length == model.Nodes.Count ? model.BindWorld : WorldMatrices(model); // (BindWorld: Legends Z-A's people, bound in another pose than their rest)
                 var jointNodes = new int[maxJoint + 1];
                 for (int k = 0; k <= maxJoint; k++) jointNodes[k] = 0; // unused slots point at node 0
                 for (int i = 0; i < model.Nodes.Count; i++)
@@ -184,6 +184,23 @@ namespace PokeModelExporter.Export
                     attrs.Add($"\"WEIGHTS_0\":{AddAccessor(Floats(mesh.Weights), "VEC4", 5126, count, target: 34962)}");
                 }
                 string attributes = "{" + string.Join(",", attrs) + "}";
+                // Blend shapes (people's faces): one sparse POSITION accessor per shape, shared by every primitive of the mesh,
+                // named in the mesh's extras (targetNames, which glTFast gives the Unity mesh's blend shapes).
+                string targets = "", meshMorphs = "";
+                if (mesh.Morphs != null && mesh.Morphs.Count > 0)
+                {
+                    var morphAccessors = new List<string>();
+                    var names = new List<string>();
+                    var zeros = new List<string>();
+                    foreach (var morph in mesh.Morphs)
+                    {
+                        morphAccessors.Add($"{{\"POSITION\":{AddSparseVec3(morph, count)}}}");
+                        names.Add(Str(morph.Name));
+                        zeros.Add("0");
+                    }
+                    targets = $",\"targets\":[{string.Join(",", morphAccessors)}]";
+                    meshMorphs = $",\"weights\":[{string.Join(",", zeros)}],\"extras\":{{\"targetNames\":[{string.Join(",", names)}]}}";
+                }
                 var prims = new List<string>();
                 foreach (var sub in mesh.SubMeshes)
                 {
@@ -191,10 +208,10 @@ namespace PokeModelExporter.Export
                     for (int i = 0; i < sub.Indices.Length; i++) BitConverter.GetBytes((uint)sub.Indices[i]).CopyTo(idx, i * 4);
                     int ia = AddAccessor(idx, "SCALAR", 5125, sub.Indices.Length, target: 34963);
                     string material = materialIndex.TryGetValue(sub.Material ?? "", out int mi) ? $",\"material\":{(hull ? SingleSided(mi) : mi)}" : "";
-                    prims.Add($"{{\"attributes\":{attributes},\"indices\":{ia}{material}}}");
+                    prims.Add($"{{\"attributes\":{attributes},\"indices\":{ia}{material}{targets}}}");
                 }
                 int meshIndex = meshes.Count;
-                meshes.Add($"{{\"name\":{Str(mesh.Name)},\"primitives\":[{string.Join(",", prims)}]}}");
+                meshes.Add($"{{\"name\":{Str(mesh.Name)},\"primitives\":[{string.Join(",", prims)}]{meshMorphs}}}");
                 rootChildren.Add(nodes.Count);
                 string hidden = "";
                 if (mesh.Hidden) { hidden = ",\"extensions\":{\"KHR_node_visibility\":{\"visible\":false}},\"extras\":{\"hidden\":true}"; usesVisibility = true; }
@@ -278,6 +295,35 @@ namespace PokeModelExporter.Export
         {
             int view = AddView(data, target);
             _accessors.Add($"{{\"bufferView\":{view},\"componentType\":{componentType},\"count\":{count},\"type\":\"{type}\"{minMax ?? ""}}}");
+            return _accessors.Count - 1;
+        }
+
+        // A blend shape as a sparse accessor over count vertices (zero but at its indices; glTF wants the indices increasing).
+        int AddSparseVec3(MorphTargetData morph, int count)
+        {
+            var pairs = new SortedDictionary<int, Vector3>();
+            for (int i = 0; i < morph.Deltas.Length; i++)
+            {
+                int v = morph.Indices != null ? morph.Indices[i] : i;
+                if (v < 0 || v >= count) continue;
+                pairs[v] = pairs.TryGetValue(v, out var had) ? had + morph.Deltas[i] : morph.Deltas[i];
+            }
+            if (pairs.Count == 0) pairs[0] = Vector3.Zero; // (a sparse accessor needs at least one)
+            var idx = new byte[pairs.Count * 4];
+            var f = new float[pairs.Count * 3];
+            Vector3 min = Vector3.Zero, max = Vector3.Zero; // (the vertices it doesn't name are zero)
+            int k = 0;
+            foreach (var kv in pairs)
+            {
+                BitConverter.GetBytes((uint)kv.Key).CopyTo(idx, k * 4);
+                f[k * 3] = kv.Value.X; f[k * 3 + 1] = kv.Value.Y; f[k * 3 + 2] = kv.Value.Z;
+                min = Vector3.Min(min, kv.Value);
+                max = Vector3.Max(max, kv.Value);
+                k++;
+            }
+            int indexView = AddView(idx, 0), valueView = AddView(Floats(f), 0);
+            _accessors.Add($"{{\"componentType\":5126,\"count\":{count},\"type\":\"VEC3\",\"min\":[{F(min.X)},{F(min.Y)},{F(min.Z)}],\"max\":[{F(max.X)},{F(max.Y)},{F(max.Z)}]" +
+                $",\"sparse\":{{\"count\":{pairs.Count},\"indices\":{{\"bufferView\":{indexView},\"componentType\":5125}},\"values\":{{\"bufferView\":{valueView}}}}}}}");
             return _accessors.Count - 1;
         }
 

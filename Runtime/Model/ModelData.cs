@@ -17,6 +17,10 @@ namespace PokeModelExporter.Model
         // Texture files a game adapter adds from elsewhere (zs4: a Sword/Shield mark's own texture on a Scarlet/Violet model,
         // SwshImport.AddMarks), by the name its materials use; SvExporter's bake reads them before the model folder.
         public Dictionary<string, byte[]> ExtraFiles;
+        // The nodes' world matrices the meshes were bound in, where the nodes' own rest is another pose (Legends Z-A's people,
+        // ZaPeople: the rest turned to a T-pose for Mecanim, the meshes still bound in the game's A-pose): GlbWriter takes the
+        // inverse bind matrices from these. Null (everything else): the nodes' rest is the bind pose.
+        public Matrix4x4[] BindWorld;
     }
 
     // A skeletal clip: keyframes per bone (by node name). Channels a track lacks keep the rest pose.
@@ -83,6 +87,9 @@ namespace PokeModelExporter.Model
     {
         public float[] Times;
         public T[] Values;
+        // (mag1) Per key, how the value goes on to the next key, where the file says (a Scarlet/Violet .tracm material key's
+        // field 4: 1 linear, absent = held until the next key); null = not read (linear, as everything here samples).
+        public bool[] Linear;
     }
 
     // A skeleton node with its local transform. SkinIndex is the joint number vertices use.
@@ -120,6 +127,19 @@ namespace PokeModelExporter.Model
         public int[] Joints;   // 4 per vertex, SkinIndex values
         public float[] Weights; // 4 per vertex
         public List<SubMeshData> SubMeshes = new List<SubMeshData>();
+        // Blend shapes (Scarlet/Violet people's faces; read only when asked: TrinityModelReader.Read morphs), written as glTF
+        // morph targets named by Name (mesh extras targetNames). Null or empty: none.
+        public List<MorphTargetData> Morphs;
+    }
+
+    // One blend shape: position offsets from the rest mesh at some vertices (Indices; null = every vertex, Deltas as long
+    // as the mesh). Name is "region:shape" as the clips' __blendShape tracks call it without "blend_" ("mouth:mouth_a",
+    // "eye_l:eye_close", "eyebrow:serious").
+    public sealed class MorphTargetData
+    {
+        public string Name;
+        public int[] Indices;
+        public Vector3[] Deltas;
     }
 
     public sealed class SubMeshData

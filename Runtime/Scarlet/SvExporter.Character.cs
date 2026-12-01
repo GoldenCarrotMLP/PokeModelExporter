@@ -47,5 +47,36 @@ namespace PokeModelExporter.Scarlet
             var baked = SvMaterialBaker.Bake(model, read);
             return GlbWriter.Write(model, baked.Textures, m => baked.Mappings[m.Name], null);
         }
+
+        // A person's body for PokeSim's trainers (owner 2026-11-30: Scarlet/Violet's named characters and trainer classes as
+        // the Showdown foes' bodies): the model (chara/model_uq/<set>/<id>.trmdl, chara/model_tr/...) with its skeleton (the
+        // 74-bone cc_base rig every person shares, plus hair / cloth bones), meshes, textures baked like a Pokemon's
+        // (engine maps on: PokeSim's SvMaterials draws them) and the face's blend shapes as glTF morph targets named
+        // "region:shape" (TrinityModelReader morphs). No clips: the game plays the person's motion set as Humanoid curves
+        // (TrainerMotions), the clips' __blendShape weights travelling with them. Null when the model isn't there.
+        // PersonVersion: bump when this output changes (PokeSim's cache stamps the converted bodies with it).
+        public const int PersonVersion = 2; // 2: colour-only materials keep their colour (the eyelashes)
+
+        public static byte[] ExportPerson(Func<string, byte[]> readArchive, string modelPath)
+        {
+            int slash = modelPath.LastIndexOf('/');
+            string folder = modelPath.Substring(0, slash + 1), file = modelPath.Substring(slash + 1);
+            Func<string, byte[]> read = f => readArchive(folder + f);
+            if (read(file) == null) return null;
+            var model = TrinityModelReader.Read(file, read, morphs: true);
+            if (SvMaterialBaker.Layer5)
+                try { TrinityModelReader.ReadIntParameters(file, read, model, uvIndices: true); }
+                catch (Exception) { }
+            ScaleCompensation.Apply(model);
+            var baked = SvMaterialBaker.Bake(model, read, engineMaps: true);
+            // A material painted by a colour alone (the eyelashes: no maps, BaseColor 0.01) keeps it (else it drew white).
+            return GlbWriter.Write(model, baked.Textures, m =>
+            {
+                var map = baked.Mappings[m.Name];
+                if (map.BaseColorFactor == null && !m.Textures.ContainsKey("BaseColorMap") && m.Colors.TryGetValue("BaseColor", out var c))
+                    map.BaseColorFactor = new[] { c.X, c.Y, c.Z, c.W };
+                return map;
+            }, null);
+        }
     }
 }
