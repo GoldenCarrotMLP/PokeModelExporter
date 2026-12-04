@@ -71,6 +71,29 @@ Most viewers (Blender included) ignore the custom extras; they're there for engi
 
 Scarlet/Violet's audio is a loose folder next to `arc/`: `audio/wwise/bin/Switch/` with Wwise soundbanks (`BATTLE_SYSTEM.bnk`, `PM_VOICE.bnk` cries, `PM_SKILLS.bnk` move sounds...) and packages (`Stream.pck`...). `WwiseSounds` resolves an event name (Wwise IDs are the FNV-1 hash of the lowercase name) through its Play actions and switch containers to the audio data in a bank or package. The audio is Wwise Vorbis or Platinum ADPCM; vgmstream decodes both. Event names: the community list [wwiser-utils](https://github.com/bnnm/wwiser-utils) `wwnames/Pokemon Scarlet + Violet (Switch).txt`.
 
+## Game data
+
+Besides models and sounds, the tool converts the data a game needs to replay battles and fill a world: move effects, overworld behaviour, Tera Raids, who lives where, and the message text. Each command writes JSON (formats described in the code that makes them, under `Runtime/Scarlet` and `Runtime/Sword`).
+
+| Command | Writes |
+|---|---|
+| `behaviour --hashes <list> --dex <dex.json> --out <dir>` | the overworld AI (Scarlet/Violet's tables): `species/`, `trees/`, `actions/`, `conditions/`, `wild.json`, `partner.json`, `timing.json` |
+| `raids --dex <dex.json> --out <raids.json> [--frames <raidframes.json>]` | the Tera Raid bosses; `--frames`: each raid move's length on its own too |
+| `spawns --dex <dex.json> --out <spawns.json>` | where the wild Pokémon live: biome tags, media, which biomes border which |
+| `messages --hashes <list> [--lang English] --out <dir>` | the message text as JSON, one file per table plus `index.json` |
+| `movefx --hashes <list> --out <dir> [move numbers...]` | every move's effects as `<move, 4 digits>.json` (and its other moments, `<move>_<suffix>.json`), the battle's own effects (`es`, `ee`, `etb`, `eb` + number: entries, exits, ball throws...), `tera.json`, `tera_down.json`, `raid.json`, `picnic.json`, `evolution.json`, the particles' `textures.json` and `primitives.json` (which archive files they use), `battlecamera.json` and `pokesizes.json`. With `--game <Legends Z-A>` and its hash list it adds `mega.json` and `rogue.json` (Mega Evolution) and merges its textures and primitives into the same files |
+| `pokesizes --out <dir>` | every model's size class alone (`movefx` writes it too) |
+| `swsh-movefx [--swsh <Sword/Shield folder>] --out <dir> [moves...]` | Sword/Shield's move sequences as `swsh<move>.json` in the same format, plus `swsh_gstorm.json` and `swsh_dmaxland.json`; their particles join `textures.json` / `primitives.json` |
+| `swsh-dynamax <Sword/Shield folder> --out <file.json>` | every species' Dynamax scale and column, with the stage's places and waiting cameras |
+
+- `--hashes` is the game's file list ([PokeDocs](https://github.com/pkZukan/PokeDocs) `SV/Hashlists/FileSystem`, `hashes_inside_fd.txt`; Legends Z-A has its own). `--dex` is a species list in Pokémon Showdown's dex format (names by National Dex number and form).
+- `--games <folder>`: where the games are (every command): Scarlet/Violet = `<folder>/scarlet-violet`, Sword/Shield = `<folder>/sword-shield`, Oodle = the newest `oo2core_*` in the folder. `--game` and `--oodle` still override one.
+- `--svshaders <dir>` (`movefx`, `swsh-movefx`): also translate the particles' compiled custom shaders into Unity shaders there, and name each emitter's shader by key in the JSON. `--keys-only`: name the keys in the JSON without writing the shaders (for a program that serves the JSON and has its shaders from elsewhere); the JSON is the same either way.
+- On Linux the same commands run with linoodle (`docs/linux.md`).
+- Run the commands in the order of the table when you want all of it: `raids --frames` and `movefx` write into the same folder, `movefx` for Legends Z-A and `swsh-movefx` add to Scarlet/Violet's `textures.json` / `primitives.json`.
+
+**From your own program.** Compile `Cli/GameData/*.cs`, `Cli/SwshMoveFxCommand.cs` and `Runtime/**` into it and call `GameDataCommands.Run(args)` with the same arguments as the command line (`GameDataCommands.Handles(command)` says which commands it takes). Run one command per process, e.g. by starting your own program again with an argument that routes to it: the converters keep state for the whole process (the shaders already made, per-run options).
+
 ## Code
 
 - `Runtime/`: engine-independent C# library (no dependencies, C# 9 / .NET Standard 2.1 compatible). Also usable as a Unity package (`package.json`). Entry points: `SvExporter` (Dex number -> GLB + actor manifest, in one call), `SvPersonal` (species mapping), `WwiseSounds` (event -> sound data). Other games: `Runtime/Sword` (Sword/Shield: `SwshGame`, `SwshModelExport`), `Runtime/Ctr` (Ultra Sun/Moon: `CtrPokemon`, `UsumPeople`, `CtrSound`), `Runtime/Scarlet/ZaPeople` (Legends Z-A people; its Pokémon go through `SvExporter`).

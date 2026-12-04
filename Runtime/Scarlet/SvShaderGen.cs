@@ -15,6 +15,9 @@ namespace PokeModelExporter.Scarlet
     {
         // Where .shader files go; null = don't make them (and don't tag emitters).
         public static string OutDir;
+        // false (--keys-only): translate and key every program as usual, but write no .shader files or legacy-keys.tsv
+        // (a converter that only needs the keys the JSON names, e.g. a server without a shader compiler).
+        public static bool WriteFiles = true;
 
         // Vertex inputs by reflection name -> the field of the pass's SvInputs that carries it.
         static readonly Dictionary<string, string> Inputs = new Dictionary<string, string>
@@ -81,14 +84,18 @@ namespace PokeModelExporter.Scarlet
                 }
                 // program.local (PARAM c[]) is the compiler's constant buffer: declared per function from the file's bytes
                 string locals = Locals("Sv_V", v, file.CompilerConstants(e.ShaderIndex, 1)) + Locals("Sv_F", f, file.CompilerConstants(e.ShaderIndex, 5));
-                Directory.CreateDirectory(OutDir);
-                File.WriteAllText(Path.Combine(OutDir, key + ".shader"), Shader(key, e.Name, v, f, bind.ToString(), MovesItself(v.Code), locals));
+                string text = Shader(key, e.Name, v, f, bind.ToString(), MovesItself(v.Code), locals);
+                if (WriteFiles)
+                {
+                    Directory.CreateDirectory(OutDir);
+                    File.WriteAllText(Path.Combine(OutDir, key + ".shader"), text);
+                }
                 Made[key] = null;
                 if (MovesItself(v.Code)) Moving.Add(key);
                 if (OutputsPremultiplied(f.Code)) Premultiplying.Add(key);
                 // the key the program had before any translation rule (FxSvParticles' list of mistranslated programs
                 // names programs by it): legacy-keys.tsv beside the shaders, "<key before rules> TAB <key>"
-                if (legacy != key) File.AppendAllText(Path.Combine(OutDir, "legacy-keys.tsv"), legacy + "\t" + key + "\n");
+                if (WriteFiles && legacy != key) File.AppendAllText(Path.Combine(OutDir, "legacy-keys.tsv"), legacy + "\t" + key + "\n");
                 return key;
             }
             catch (NotSupportedException ex)

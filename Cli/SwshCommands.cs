@@ -117,22 +117,6 @@ static class SwshCommands
             if (o >= 0) File.WriteAllText(rest[o + 1], SwshSignatures.ToJson(entries, game.Stamp));
             return 0;
         }
-        if (rest[0] == "swsh-dynamax") // swsh-dynamax <sword-shield folder> --out <file.json>: every species' Dynamax scale and column, with the stage's places and waiting cameras (SwshDynamax; PokeSim's GameData writes it as movefx/swsh_dynamax.json)
-        {
-            using var game = SwshGame.TryOpen(rest[1], oodlePath) ?? throw new InvalidOperationException("no Sword/Shield files in " + rest[1]);
-            var entries = SwshDynamax.Read(game, Console.Error.WriteLine);
-            string json = SwshDynamax.ToJson(game, entries);
-            if (rest.Contains("--out"))
-            {
-                string path = rest[rest.IndexOf("--out") + 1];
-                Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path)));
-                File.WriteAllText(path + ".tmp", json);
-                File.Move(path + ".tmp", path, true);
-                Console.WriteLine($"{entries.Count} entries ({entries.Count(e => e.Gmax)} G-Max) -> {path}");
-            }
-            else Console.WriteLine(json);
-            return 0;
-        }
         if (rest[0] == "swsh-stage") // swsh-stage <sword-shield folder> [dex[:form]...]: the battle's default placements and waiting camera (SwshStage), then each species' size class and heights
         {
             using var game = SwshGame.TryOpen(rest[1], oodlePath) ?? throw new InvalidOperationException("no Sword/Shield files in " + rest[1]);
