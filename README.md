@@ -4,6 +4,15 @@ Converts Pokémon models from **your own extracted game files** into glTF binary
 
 The tool never touches encryption or console keys. You give it an already-extracted RomFS folder; how you get that from your own copy is up to you.
 
+## Download
+
+Every commit to `main` is built and published on the [latest release](https://github.com/GoldenCarrotMLP/PokeModelExporter/releases/latest); no .NET install is needed to run it.
+
+- Windows: `pokemodelexporter-<build>-win-x64.zip` (`pokemodelexporter.exe`)
+- Linux: `pokemodelexporter-<build>-linux-x64.tar.gz` (`pokemodelexporter`; Oodle on Linux goes through linoodle, see `docs/linux.md`)
+
+Oodle is not included: the Switch games still need your own `oo2core_9_win64.dll` (see Requirements). Run it like `dotnet run --project Cli --` below, with `pokemodelexporter` in place of that prefix.
+
 ## Supported games
 
 Each game wants its own extracted RomFS. Commands that read a Switch game also need Oodle (see Requirements); Ultra Sun/Moon doesn't.

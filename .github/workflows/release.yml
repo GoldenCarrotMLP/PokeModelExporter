@@ -1,0 +1,79 @@
+# Builds the command-line tool on every push to main and publishes it as a GitHub Release
+# (tag build-<N>, N = commit count on main) with self-contained single-file binaries for
+# Windows and Linux. Pull requests only build. Oodle is never downloaded or bundled.
+name: Release
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Build number
+        id: ver
+        run: |
+          echo "n=$(git rev-list --count HEAD)" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Publish
+        run: |
+          for rid in win-x64 linux-x64; do
+            dotnet publish Cli/PokeModelExporter.Cli.csproj -c Release -r "$rid" \
+              --self-contained true -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true \
+              -p:DebugType=none -o "out/$rid"
+          done
+
+      - name: Package
+        env:
+          N: ${{ steps.ver.outputs.n }}
+        run: |
+          mkdir -p dist pkg/win-x64 pkg/linux-x64
+          cp out/win-x64/pokemodelexporter.exe README.md LICENSE pkg/win-x64/
+          cp out/linux-x64/pokemodelexporter README.md LICENSE pkg/linux-x64/
+          chmod +x pkg/linux-x64/pokemodelexporter
+          (cd pkg/win-x64 && zip -9 "../../dist/pokemodelexporter-$N-win-x64.zip" *)
+          tar -czf "dist/pokemodelexporter-$N-linux-x64.tar.gz" -C pkg/linux-x64 .
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pokemodelexporter-${{ steps.ver.outputs.n }}
+          path: dist/*
+
+      - name: Release
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          N: ${{ steps.ver.outputs.n }}
+          SHA: ${{ steps.ver.outputs.sha }}
+        run: |
+          git log -1 --format=%B > notes.md
+          cat >> notes.md <<'EOF'
+
+          ---
+          Needs your own extracted RomFS. The Switch games (Scarlet/Violet, Legends Z-A, Sword/Shield) also need your own Oodle library (`oo2core_9_win64.dll` on Windows), which is not included.
+          EOF
+          gh release create "build-$N" dist/* \
+            --target "$GITHUB_SHA" \
+            --title "PokeModelExporter build $N ($SHA)" \
+            --notes-file notes.md \
+            --latest
