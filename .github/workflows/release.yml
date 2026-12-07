@@ -42,16 +42,15 @@ jobs:
               -p:DebugType=none -o "out/$rid"
           done
 
-      - name: Package
-        env:
-          N: ${{ steps.ver.outputs.n }}
+      # The release's files as they are, no archives: the Windows program, the Linux program
+      # (a name of its own beside the .exe), README.md and LICENSE.
+      - name: Collect the files
         run: |
-          mkdir -p dist pkg/win-x64 pkg/linux-x64
-          cp out/win-x64/pokemodelexporter.exe README.md LICENSE pkg/win-x64/
-          cp out/linux-x64/pokemodelexporter README.md LICENSE pkg/linux-x64/
-          chmod +x pkg/linux-x64/pokemodelexporter
-          (cd pkg/win-x64 && zip -9 "../../dist/pokemodelexporter-$N-win-x64.zip" *)
-          tar -czf "dist/pokemodelexporter-$N-linux-x64.tar.gz" -C pkg/linux-x64 .
+          mkdir -p dist
+          cp out/win-x64/pokemodelexporter.exe dist/pokemodelexporter.exe
+          cp out/linux-x64/pokemodelexporter dist/pokemodelexporter-linux-x64
+          chmod +x dist/pokemodelexporter-linux-x64
+          cp README.md LICENSE dist/
           ls -l dist
 
       - uses: actions/upload-artifact@v4
@@ -66,10 +65,15 @@ jobs:
           N: ${{ steps.ver.outputs.n }}
           SHA: ${{ steps.ver.outputs.sha }}
         run: |
-          git log -1 --format=%B > notes.md
+          # The commit's message without its attribution lines (Co-Authored-By, Claude-Session) and the
+          # blank lines they leave at the end.
+          git log -1 --format=%B | grep -v -i -E '^(co-authored-by|claude-session):' \
+            | sed -e ':a' -e '/^\n*$/{$d;N;ba' -e '}' > notes.md
           cat >> notes.md <<'EOF'
 
           ---
+          **Downloads:** `pokemodelexporter.exe` for Windows (x64), `pokemodelexporter-linux-x64` for Linux (x64; run `chmod +x pokemodelexporter-linux-x64` after downloading). Both are self-contained: no .NET install needed.
+
           Needs your own extracted RomFS. The Switch games (Scarlet/Violet, Legends Z-A, Sword/Shield) also need your own Oodle library (`oo2core_9_win64.dll` on Windows), which is not included.
           EOF
           gh release create "build-$N" dist/* \

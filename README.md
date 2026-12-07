@@ -8,8 +8,8 @@ The tool never touches encryption or console keys. You give it an already-extrac
 
 Every commit to `main` is built and published on the [latest release](https://github.com/GoldenCarrotMLP/PokeModelExporter/releases/latest); no .NET install is needed to run it.
 
-- Windows: `pokemodelexporter-<build>-win-x64.zip` (`pokemodelexporter.exe`)
-- Linux: `pokemodelexporter-<build>-linux-x64.tar.gz` (`pokemodelexporter`; Oodle on Linux goes through linoodle, see `docs/linux.md`)
+- Windows: `pokemodelexporter.exe`
+- Linux: `pokemodelexporter-linux-x64` (run `chmod +x` on it after downloading; Oodle on Linux goes through linoodle, see `docs/linux.md`)
 
 Oodle is not included: the Switch games still need your own `oo2core_9_win64.dll` (see Requirements). Run it like `dotnet run --project Cli --` below, with `pokemodelexporter` in place of that prefix.
 
