@@ -104,14 +104,20 @@ namespace PokeModelExporter.Sword
         public static Body ExportBody(SwshGame game, string id)
         {
             var pack = OpenModel(game, id);
-            if (pack == null) return null;
+            return pack == null ? null : ExportBody(pack, OpenBattle(game, id), id, ClipName);
+        }
+
+        // (lgpe1) The body from its model's archive and its battle clips' (the same archive in Let's Go: LgpePeople), the
+        // clips named by clipName (id, clip) -> PokeSim's name or null.
+        // faceLayers: an eye atlas's colour layer (Let's Go's iris) baked under its holes (SwshMaterials.Bake).
+        internal static Body ExportBody(SwshPack pack, SwshPack battle, string id, Func<string, string, string> clipName, bool faceLayers = false)
+        {
             var result = new Body();
             var modelFile = pack.ReadNamed(Short(id) + ".gfbmdl") ?? pack.ModelFile;
             if (modelFile == null) throw new InvalidOperationException(id + " has no model file");
             var read = SwshModelReader.Read(modelFile, Short(id), Palette);
             var model = read.Model;
-            var battle = OpenBattle(game, id);
-            var clips = battle != null ? ReadClips(battle, id, model, result.Notes) : new List<(AnimationData, byte[])>();
+            var clips = battle != null ? ReadClips(battle, id, model, result.Notes, clipName) : new List<(AnimationData, byte[])>();
             var faces = FaceMaterials(read, clips.Select(c => c.Item2));
 
             // The decal meshes the battle stance hides start hidden (the clips show them: Channels "vis:").
@@ -130,7 +136,7 @@ namespace PokeModelExporter.Sword
             ScaleCompensation.Apply(model);
             model.Animations.Clear();
 
-            var baked = SwshMaterials.Bake(read, pack, faces, result.Notes, layerOnBlank: true);
+            var baked = SwshMaterials.Bake(read, pack, faces, result.Notes, layerOnBlank: true, faceLayers: faceLayers);
             foreach (var m in read.Materials)
             {
                 if (!faces.Contains(m.Name)) continue;
@@ -167,14 +173,20 @@ namespace PokeModelExporter.Sword
         public static Set ExportSet(SwshGame game, string id)
         {
             var battle = OpenBattle(game, id);
-            if (battle == null) return null;
-            var pack = OpenModel(game, id);
+            return battle == null ? null : ExportSet(OpenModel(game, id), battle, id, ClipName);
+        }
+
+        // (lgpe1) The set from the model's archive and the battle clips' (LgpePeople: one archive), the clips named by
+        // clipName; more: what a game adds before the set is written (Let's Go's quick blink and plain eyes from its atlas:
+        // it may add clips with their channels).
+        internal static Set ExportSet(SwshPack pack, SwshPack battle, string id, Func<string, string, string> clipName, Action<Set, ModelData, List<AnimationData>> more = null)
+        {
             var modelFile = pack?.ReadNamed(Short(id) + ".gfbmdl") ?? pack?.ModelFile;
             if (modelFile == null) return null;
             var result = new Set();
             var read = SwshModelReader.Read(modelFile, Short(id), Palette);
             var model = read.Model;
-            var clips = ReadClips(battle, id, model, result.Notes);
+            var clips = ReadClips(battle, id, model, result.Notes, clipName);
             if (clips.Count == 0) return null;
             var faces = FaceMaterials(read, clips.Select(c => c.Item2));
             var materials = read.Materials.ToDictionary(m => m.Name);
@@ -184,6 +196,15 @@ namespace PokeModelExporter.Sword
                 result.Channels[clip.Name] = Sample(clip, data, faces, materials, meshes);
                 model.Animations.Add(clip);
             }
+            var added = new List<AnimationData>();
+            if (more != null)
+            {
+                var all = clips.Select(c => c.Item1).ToList();
+                int before = all.Count;
+                more(result, model, all);
+                added.AddRange(all.Skip(before));
+                model.Animations.AddRange(added);
+            }
             ScaleCompensation.Apply(model);
             var blink = clips.Select(c => c.Item1).FirstOrDefault(c => c.Name.EndsWith("_eye_close01", StringComparison.Ordinal));
             foreach (var (clip, _) in clips)
@@ -191,6 +212,7 @@ namespace PokeModelExporter.Sword
                 result.Moving[clip.Name] = Moving(model, clip);
                 AddPlainFace(result.Channels[clip.Name], model, clip, blink);
             }
+            foreach (var clip in added) result.Moving[clip.Name] = Moving(model, clip);
             model.Meshes.Clear();
             model.Materials.Clear();
             result.Glb = GlbWriter.Write(model, new Dictionary<string, byte[]>(), null, null);
@@ -284,13 +306,13 @@ namespace PokeModelExporter.Sword
         }
 
         // The battle archive's clips PokeSim keeps, renamed, translations in metres, with only the model's bones.
-        static List<(AnimationData, byte[])> ReadClips(SwshPack battle, string id, ModelData model, List<string> notes)
+        static List<(AnimationData, byte[])> ReadClips(SwshPack battle, string id, ModelData model, List<string> notes, Func<string, string, string> clipName)
         {
             var bones = new HashSet<string>(model.Nodes.Select(n => n.Name));
             var list = new List<(AnimationData, byte[])>();
             foreach (var kv in battle.Clips.OrderBy(k => k.Key, StringComparer.Ordinal))
             {
-                string name = ClipName(id, kv.Key);
+                string name = clipName(id, kv.Key);
                 if (name == null || list.Any(c => c.Item1.Name == name)) continue;
                 byte[] data;
                 AnimationData clip;

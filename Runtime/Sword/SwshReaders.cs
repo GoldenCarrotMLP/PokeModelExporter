@@ -138,7 +138,7 @@ namespace PokeModelExporter.Sword
                         var e = list.Table(k);
                         int type = e.U8(1);
                         var v = e.Table(2);
-                        var ch = new MaterialChannel { Material = material, Name = e.String(0), Kind = kind };
+                        var ch = new MaterialChannel { Material = material, Name = SwshModelReader.Canonical(e.String(0)), Kind = kind }; // (lgpe1: Let's Go's people's names)
                         if (kind == "vector")
                         {
                             var keys = VectorKeys(type, v);

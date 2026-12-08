@@ -72,15 +72,30 @@ namespace PokeModelExporter.Sword
 
         static readonly string[] Loops = { "battlewait01_loop", "defaultwait01_loop", "walk01_loop", "run01_loop", "_loop" };
 
+        // (lgpe1) What another game of the same family reads differently (Let's Go: LgpeModelExport); null = Sword/Shield's.
+        public sealed class Dialect
+        {
+            public string Game = "sword-shield", ModelKey = "swshModel"; // actor.json "game" and the model's name key
+            public int Palette;                  // SwshModelReader's joint numbering (2: every bone)
+            public bool FaceLayers;              // a face atlas's colour layer (Let's Go's iris) baked into its cells
+            public bool Heights = true;          // the config's model / battle heights written (swshModelHeight / swshBattleHeight)
+            public bool Shiny;                   // the shiny model (<model>_rare.gfbmdl)
+            public Func<string, bool> ClipVisibility; // false: the clips' visibility tracks of this mesh left out
+            public Func<string, bool> HiddenAtRest;   // true: the mesh hidden at rest
+            public Func<ModelData, IEnumerable<SvAnimController.FaceLayer>> Faces; // face layers of its own where the atlases give none
+        }
+
         // moves: the signature moves its species owns (SwshSource.MovesOf), written as actor.json's "moves" as an SV owner's are
         // (SwshImport.Result.WriteMoves): Blacephalon's Mind Blown, whose model comes from here (zs2 2026-11-28); null = none.
-        public static Result Export(SwshPack pack, int species, int form, int gender, bool shiny, Action<string> log = null, IEnumerable<SwshSignatures.Entry> moves = null)
+        public static Result Export(SwshPack pack, int species, int form, int gender, bool shiny, Action<string> log = null, IEnumerable<SwshSignatures.Entry> moves = null, Dialect dialect = null)
         {
             var result = new Result();
-            var modelFile = (shiny ? pack.ReadNamed(pack.Model + "_rare.gfbmdl") : null) ?? pack.ReadNamed(pack.Model + ".gfbmdl") ?? pack.ModelFile;
+            bool rare = dialect != null ? dialect.Shiny : shiny;
+            var modelFile = (rare ? pack.ReadNamed(pack.Model + "_rare.gfbmdl") : null) ?? pack.ReadNamed(pack.Model + ".gfbmdl") ?? pack.ModelFile;
             if (modelFile == null) throw new InvalidOperationException(pack.Model + " has no model file");
-            var read = SwshModelReader.Read(modelFile, pack.Model);
+            var read = SwshModelReader.Read(modelFile, pack.Model, dialect?.Palette ?? 0);
             var model = result.Model = read.Model;
+            if (dialect?.HiddenAtRest != null) foreach (var mesh in model.Meshes) if (dialect.HiddenAtRest(mesh.Name)) mesh.Hidden = true;
             var materials = read.Materials.ToDictionary(m => m.Name);
 
             // The face atlases and the materials that slide over them (kept as they are: Uv).
@@ -106,6 +121,7 @@ namespace PokeModelExporter.Sword
                 if (name == null) continue;
                 byte[] data;
                 AnimationData clip;
+                if (dialect != null && model.Animations.Any(a => a.Name == name)) continue; // (lgpe1: one clip per name)
                 try { data = pack.Archive.Read(kv.Value); clip = SwshReaders.ReadClip(data, name); }
                 catch (Exception e) { result.Notes.Add($"{kv.Key}: {e.Message}"); continue; }
                 foreach (var t in clip.Tracks)
@@ -113,7 +129,7 @@ namespace PokeModelExporter.Sword
                         for (int i = 0; i < t.Translation.Values.Length; i++) t.Translation.Values[i] *= SwshModelReader.Unit;
                 if (Loops.Any(l => name.EndsWith(l, StringComparison.Ordinal))) clip.Loop = true;
                 clip.Events = SwshImport.SvEvents(clip.Events);
-                clip.VisibilityTracks.AddRange(SwshReaders.ReadVisibility(data).Where(v => model.Meshes.Any(m => m.Name == v.Mesh)));
+                clip.VisibilityTracks.AddRange(SwshReaders.ReadVisibility(data).Where(v => model.Meshes.Any(m => m.Name == v.Mesh) && (dialect?.ClipVisibility == null || dialect.ClipVisibility(v.Mesh))));
                 bool faceMoves = FaceTracks(clip, SwshReaders.ReadMaterialTracks(data), faceMaterials, model, materials);
                 if (matTracks != null) SwshMaterialTracks.AddTracks(matTracks, data, clip, faceMaterials);
                 if (name.Contains("walk01_loop") || name.Contains("run01_loop")) PinOrigin(clip);
@@ -133,6 +149,13 @@ namespace PokeModelExporter.Sword
                 var layer = FaceLayer(a.Layer, SvName(clipKey), open, Cells(fd.Data, a, fd.Frames));
                 if (layer != null) { controller.Faces.Add(layer); result.Notes.Add($"face {layer.Name}: " + string.Join(", ", layer.Poses.Select(p => $"{p.Name} {p.Time:0.###}"))); }
             }
+            if (dialect?.Faces != null)
+                foreach (var layer in dialect.Faces(model) ?? Enumerable.Empty<SvAnimController.FaceLayer>())
+                    if (!controller.Faces.Any(f => f.Name == layer.Name))
+                    {
+                        controller.Faces.Add(layer);
+                        result.Notes.Add($"face {layer.Name} (its own): " + string.Join(", ", layer.Poses.Select(p => $"{p.Name} {p.Time:0.###}")));
+                    }
             // Loops that move bones (Eternamax's loop01) play on their own layer, as Scarlet/Violet's loop01_loop.
             foreach (var loop in model.Animations.Where(c => c.Name.StartsWith("082", StringComparison.Ordinal)))
                 controller.Faces.Add(new SvAnimController.FaceLayer { Name = loop.Name.Substring(6, loop.Name.Length - 6 - 5), Clip = loop.Name });
@@ -140,13 +163,13 @@ namespace PokeModelExporter.Sword
             ScaleCompensation.Apply(model);
 
             // ---- Materials and the file ----
-            var baked = SwshMaterials.Bake(read, pack, faceMaterials, result.Notes, layerOnBlank: true);
+            var baked = SwshMaterials.Bake(read, pack, faceMaterials, result.Notes, layerOnBlank: true, faceLayers: dialect?.FaceLayers ?? false);
             result.Glb = GlbWriter.Write(model, baked.Textures, m => baked.Mappings[m.Name], null);
             var (modelHeight, battleHeight) = pack.BattleSize;
             var entry = new SvCatalog.Entry(species, form, gender, pack.Model, "", "", new string[0], new string[0], "");
             result.ActorManifest = ActorManifest.Write(model, entry, null, shiny, controller, null, w =>
             {
-                w.Name("game").Value("sword-shield").Name("swshModel").Value(pack.Model);
+                w.Name("game").Value(dialect?.Game ?? "sword-shield").Name(dialect?.ModelKey ?? "swshModel").Value(pack.Model);
                 SwshMaterialTracks.WriteManifest(w, matTracks); // (zs5)
                 var own = (moves ?? Enumerable.Empty<SwshSignatures.Entry>()).Select(e =>
                 {
@@ -155,7 +178,7 @@ namespace PokeModelExporter.Sword
                     return new SwshImport.MoveClip { Entry = e, Clip = clip, ClipFrame = first.Clip != null ? first.Frame : 0 };
                 }).ToList();
                 if (own.Count > 0) SwshImport.Result.WriteMoves(w, own);
-                if (modelHeight > 0 && battleHeight > 0)
+                if (modelHeight > 0 && battleHeight > 0 && (dialect?.Heights ?? true))
                     w.Name("swshModelHeight").Raw(modelHeight.ToString("0.###", CultureInfo.InvariantCulture))
                         .Name("swshBattleHeight").Raw(battleHeight.ToString("0.###", CultureInfo.InvariantCulture));
             });
@@ -327,8 +350,8 @@ namespace PokeModelExporter.Sword
             public readonly Dictionary<string, MaterialMapping> Mappings = new Dictionary<string, MaterialMapping>();
         }
 
-        public static Result Bake(SwshModelReader.Result model, SwshPack pack, HashSet<string> faceMaterials, List<string> notes, bool layerOnBlank = false) =>
-            Bake(model, file => pack.ReadNamed(file + ".bntx"), faceMaterials, notes, layerOnBlank);
+        public static Result Bake(SwshModelReader.Result model, SwshPack pack, HashSet<string> faceMaterials, List<string> notes, bool layerOnBlank = false, bool faceLayers = false) =>
+            Bake(model, file => pack.ReadNamed(file + ".bntx"), faceMaterials, notes, layerOnBlank, faceLayers);
 
         // readTexture: a texture's .bntx by its name (the material's file name), null when missing (scene models: their
         // folder's files, SwshEffectModel).
@@ -337,7 +360,12 @@ namespace PokeModelExporter.Sword
         // pm0937_81_00_BodyB_lyc / BodyC_lyc, Layer1Enable 1; the footage's sand coil is that layer's tan and brown bands, ours
         // was baked as the plain constant, white]. Only the Pokemon models ask for it (SwshModelExport.Version 1); the move
         // scene models (SwshEffectModel) keep the old bake until their own version moves.
-        public static Result Bake(SwshModelReader.Result model, Func<string, byte[]> readTexture, HashSet<string> faceMaterials, List<string> notes, bool layerOnBlank = false)
+        // faceLayers (lgpe1, Let's Go): a face atlas's colour layer is baked into it too. Let's Go's eyes are an atlas of lids and
+        // whites with see-through holes (Eye_col) over an iris layer (LyCol0Tex Iris_col at 4 x 4, mirrored in U, the material's
+        // SwitchPriority: the colour over the layer). The layer is sampled at the mesh's UVs, whichever cell the clips show; its
+        // tiles repeat on the atlas's grid (a quarter in V, half in U mirrored), so each kept cell takes the layer at the mesh UVs
+        // its rest cell maps there: uv = (g - base) / scale + translation (g the game's atlas coordinate, unfolded).
+        public static Result Bake(SwshModelReader.Result model, Func<string, byte[]> readTexture, HashSet<string> faceMaterials, List<string> notes, bool layerOnBlank = false, bool faceLayers = false)
         {
             var result = new Result();
             var decoded = new Dictionary<string, Bntx.Texture>();
@@ -415,6 +443,9 @@ namespace PokeModelExporter.Sword
 
                 Bntx.Texture layer = null;
                 if (!face && m.Flag("Layer1Enable") && (m.StaticValue("Layer1UvIdx", 0) == 0 || blankBase)) layer = Load(m.Texture("LyCol0Tex"));
+                // (lgpe1) a face atlas's own layer under its holes (faceLayers)
+                bool under = face && faceLayers && m.Flag("Layer1Enable") && m.StaticValue("Layer1UvIdx", 0) == 0 && Load(m.Texture("LyCol0Tex")) != null;
+                if (under) layer = Load(m.Texture("LyCol0Tex"));
                 var emi = m.Flag("EmissionMaskUse") ? Load(m.Texture("EmissionMaskTex")) : null;
                 float emiScale = m.Value("EmissionMaskVal", 1);
 
@@ -436,7 +467,16 @@ namespace PokeModelExporter.Sword
                         var (gu, gv) = At(u, v);
                         int o = (y * w + x) * 4;
                         Sample(col, gu, gv, wu, wv, color, o);
-                        if (layer != null)
+                        if (under)
+                        {
+                            // the mesh UV this texel shows at the rest cell, the layer there, under the atlas by its alpha
+                            float mu = (gu - bu) / (Math.Abs(su) > 1e-6f ? su : 1) + tu, mv = (gv - bv) / (Math.Abs(sv) > 1e-6f ? sv : 1) + tv;
+                            Sample(layer, (mu - ltu) * lsu + lbu, (mv - ltv) * lsv + lbv, lu, lv, l, 0);
+                            float a = color[o + 3] / 255f;
+                            for (int c = 0; c < 3; c++) color[o + c] = (byte)Math.Round(l[c] + (color[o + c] - l[c]) * a);
+                            color[o + 3] = 255;
+                        }
+                        else if (layer != null)
                         {
                             Sample(layer, (u - ltu) * lsu + lbu, (v - ltv) * lsv + lbv, lu, lv, l, 0);
                             float a = l[3] / 255f;

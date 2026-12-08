@@ -102,12 +102,16 @@ namespace PokeModelExporter.Sword
                     int index = (int)t.U32(1);
                     if (index < 0 || index >= files.Length) continue;
                     var st = t.Table(2);
-                    mat.Textures[t.String(0) ?? k.ToString()] = (files.String(index), st.IsNull ? 0 : (int)st.U32(1), st.IsNull ? 0 : (int)st.U32(2));
+                    mat.Textures[Canonical(t.String(0)) ?? k.ToString()] = (files.String(index), st.IsNull ? 0 : (int)st.U32(1), st.IsNull ? 0 : (int)st.U32(2));
                 }
+                // (lgpe1) Let's Go's people's CharaEyeShader always draws its iris layer (L1ColTex) under the eye atlas's holes: it
+                // has no flag for it (CharaDefaultShader's L1UseColTex); Sword/Shield's eyes name no L1ColTex.
+                for (int k = 0; k < tex.Length; k++)
+                    if (mat.Shader == "CharaEyeShader" && tex.Table(k).String(0) == "L1ColTex") mat.Flags["Layer1Enable"] = true;
                 var flags = m.Vector(12);
-                for (int k = 0; k < flags.Length; k++) { var f = flags.Table(k); if (f.String(0) is string fn) mat.Flags[fn] = f.Bool(1); }
+                for (int k = 0; k < flags.Length; k++) { var f = flags.Table(k); if (Canonical(f.String(0)) is string fn) mat.Flags[fn] = f.Bool(1); }
                 var values = m.Vector(13);
-                for (int k = 0; k < values.Length; k++) { var v = values.Table(k); if (v.String(0) is string vn) mat.Values[vn] = v.F32(1); }
+                for (int k = 0; k < values.Length; k++) { var v = values.Table(k); if (Canonical(v.String(0)) is string vn) mat.Values[vn] = v.F32(1); }
                 var colors = m.Vector(14);
                 for (int k = 0; k < colors.Length; k++)
                 {
@@ -143,6 +147,33 @@ namespace PokeModelExporter.Sword
             // ---- Materials as ModelData's (names only; SwshMaterials fills textures and parameters) ----
             foreach (var mat in result.Materials) model.Materials.Add(new MaterialData { Name = mat.Name, Shader = mat.Shader });
             return result;
+        }
+
+        // (lgpe1) Let's Go's people's CharaDefaultShader names its colour map, its layer and its UV transform its own way
+        // (L0ColTex, L0UseColTex, L0UVTranslateU, L0UVBaseU...): read under Sword/Shield's names, so the bake and the faces take
+        // them as they are. No Sword/Shield file uses these names (its Pokemon and people: Col0Tex, ColorUVTranslateU...).
+        public static string Canonical(string name)
+        {
+            switch (name)
+            {
+                case "L0ColTex": return "Col0Tex";
+                case "L1ColTex": return "LyCol0Tex";
+                case "L0UseColTex": return "useColorTex";
+                case "L1UseColTex": return "Layer1Enable";
+                case "L0UVScaleU": return "ColorUVScaleU";
+                case "L0UVScaleV": return "ColorUVScaleV";
+                case "L0UVTranslateU": return "ColorUVTranslateU";
+                case "L0UVTranslateV": return "ColorUVTranslateV";
+                case "L0UVBaseU": return "ColorBaseU";
+                case "L0UVBaseV": return "ColorBaseV";
+                case "L1ScaleU": return "Layer1UVScaleU";
+                case "L1ScaleV": return "Layer1UVScaleV";
+                case "L1UVTranslateU": return "Layer1UVTranslateU";
+                case "L1UVTranslateV": return "Layer1UVTranslateV";
+                case "L1UVBaseU": return "Layer1BaseU";
+                case "L1UVBaseV": return "Layer1BaseV";
+            }
+            return name;
         }
 
         static MeshData ReadShape(FbTable shape, string name, List<Material> materials)
