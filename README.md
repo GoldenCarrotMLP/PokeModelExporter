@@ -15,16 +15,17 @@ Oodle is not included: the Switch games still need your own `oo2core_9_win64.dll
 
 ## Supported games
 
-Each game wants its own extracted RomFS. Commands that read a Switch game also need Oodle (see Requirements); Ultra Sun/Moon doesn't.
+Each game wants its own extracted RomFS. Commands that read Scarlet/Violet, Legends Z-A or Sword/Shield also need Oodle (see Requirements); Let's Go and Ultra Sun/Moon don't.
 
 | Game | Point it at | Pokémon (by National Dex) | People | Sounds |
 |---|---|---|---|---|
 | Scarlet/Violet | `--game <folder>`: the RomFS holding `arc/data.trpfd` + `arc/data.trpfs` (or a folder with it in `update/`). The default is `Documents/PokeSim/Games/scarlet-violet`. | `glb`, `actor` | `person`, `chara` | `audio`, `audiotree` |
 | Legends Z-A | `--game <folder>`: its RomFS (same Trinity layout, `arc/` inside, or in `update/`) | `glb`, `actor` (Mega forms by form number, e.g. `actor 448 1` = Mega Lucario) | `za-person` | `audio` (same Wwise layout; cries are `PLAY_PV_<dex>`) |
 | Sword/Shield | first argument: the folder holding `bin/` (or `update/bin`, `base/bin`, `romfs/bin`) with `bin/pokemon/table/poke_resource_table.gfbpmcatalog` | `swsh-model <folder> <dex> [form] [--gmax] [--shiny] --out <dir>` | `swsh-person` | `swsh-sound` (takes its `sound/NX64/wwise/bank` folder) |
+| Let's Go Pikachu / Eevee | first argument: the folder holding `bin/` (or `romFS/bin`, `romfs/bin`, `update/bin`, `base/bin`) with `bin/pokemon/table/poke_resource_table.gfbpmcatalog`. Under `Documents/PokeSim/Games` the folder may be named `lets go pikachu`, `lets go eevee`, `lets-go` or anything starting with "lets go" | `lgpe-model <folder> <dex> [form] [--female] [--shiny] --out <dir>`: Kanto's 151 with their Alolan, Mega and female forms, and the partners Pikachu-Starter / Eevee-Starter from their own models; `lgpe-catalog` lists what the game has | `lgpe-person`, `lgpe-people` (its 106 people: bodies, battle motions, faces) | not yet |
 | Ultra Sun/Moon (3DS) | first argument: the RomFS holding `a/0/9/4` (or a folder with it in `update/RomFS`, `base/RomFS`) | `usum-model <RomFS> <dex> [form] [gender] [--shiny] [--zmoves <species name>] --out <dir>` | `usum-person` | `ctrvoice` (cries), `ctrsound` (`data/sound/niji_sound.bcsar`) |
 
-`actor`, `swsh-model` and `usum-model` all write `model.glb` + `actor.json` in the same layout, so a game engine can import them the same way. A species or form the game has no model for prints an error and writes nothing.
+`actor`, `swsh-model`, `lgpe-model` and `usum-model` all write `model.glb` + `actor.json` in the same layout, so a game engine can import them the same way. A species or form the game has no model for prints an error and writes nothing.
 
 Research tools for format work (they take raw files or archive entries, not a Dex number): `ctrmodel`, `ctrmotion`, `ctrmouth`, `ctrtex`, `ctrfind`, `ctrraw`, `ctr-z*`, `spbd`, `spbdtex`, `sesd`, the other `swsh-*` commands (`swsh-inspect`, `swsh-compare`, `swsh-glb`, `swsh-import`, `swsh-ptcl`, `swsh-bseq`...), and most Scarlet/Violet commands after `info` in the list below.
 
@@ -32,7 +33,7 @@ Research tools for format work (they take raw files or archive entries, not a De
 
 - [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)
 - An extracted RomFS of a supported game (see the table above). For Scarlet/Violet and Legends Z-A use the RomFS with the latest update applied; DLC Pokémon are in the update.
-- For the Switch games (Scarlet/Violet, Legends Z-A, Sword/Shield): `oo2core_9_win64.dll` (Oodle decompression; it can't be redistributed). Unreal Engine 5.7+ ships it in `Engine/Binaries/DotNET/AutomationTool/`. Pass it with `--oodle`; without it the tool takes the newest `oo2core_*_win64.dll` in `Documents/PokeSim/Games`.
+- For Scarlet/Violet, Legends Z-A and Sword/Shield: `oo2core_9_win64.dll` (Oodle decompression; it can't be redistributed). Unreal Engine 5.7+ ships it in `Engine/Binaries/DotNET/AutomationTool/`. Pass it with `--oodle`; without it the tool takes the newest `oo2core_*_win64.dll` in `Documents/PokeSim/Games`.
 
 ## Usage
 
@@ -105,7 +106,7 @@ Besides models and sounds, the tool converts the data a game needs to replay bat
 
 ## Code
 
-- `Runtime/`: engine-independent C# library (no dependencies, C# 9 / .NET Standard 2.1 compatible). Also usable as a Unity package (`package.json`). Entry points: `SvExporter` (Dex number -> GLB + actor manifest, in one call), `SvPersonal` (species mapping), `WwiseSounds` (event -> sound data). Other games: `Runtime/Sword` (Sword/Shield: `SwshGame`, `SwshModelExport`), `Runtime/Ctr` (Ultra Sun/Moon: `CtrPokemon`, `UsumPeople`, `CtrSound`), `Runtime/Scarlet/ZaPeople` (Legends Z-A people; its Pokémon go through `SvExporter`).
+- `Runtime/`: engine-independent C# library (no dependencies, C# 9 / .NET Standard 2.1 compatible). Also usable as a Unity package (`package.json`). Entry points: `SvExporter` (Dex number -> GLB + actor manifest, in one call), `SvPersonal` (species mapping), `WwiseSounds` (event -> sound data). Other games: `Runtime/Sword` (Sword/Shield: `SwshGame`, `SwshModelExport`; Let's Go Pikachu / Eevee, read with Sword/Shield's readers: `LgpeGame`, `LgpeModelExport`, `LgpePeople`), `Runtime/Ctr` (Ultra Sun/Moon: `CtrPokemon`, `UsumPeople`, `CtrSound`), `Runtime/Scarlet/ZaPeople` (Legends Z-A people; its Pokémon go through `SvExporter`).
 - `Cli/`: the command-line tool. It builds into `.build/` (Unity ignores dot-folders; `bin/` inside the package would be imported as a plugin).
 
 Formats are implemented from public research: the [PokeDocs](https://github.com/pkZukan/PokeDocs) FlatBuffer schemas and hash lists, the published BC7 specification (tables as in Rich Geldreich's bc7decomp, MIT/public domain) and the Tegra X1 block-linear layout.

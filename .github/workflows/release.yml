@@ -74,7 +74,7 @@ jobs:
           ---
           **Downloads:** `pokemodelexporter.exe` for Windows (x64), `pokemodelexporter-linux-x64` for Linux (x64; run `chmod +x pokemodelexporter-linux-x64` after downloading). Both are self-contained: no .NET install needed.
 
-          Needs your own extracted RomFS. The Switch games (Scarlet/Violet, Legends Z-A, Sword/Shield) also need your own Oodle library (`oo2core_9_win64.dll` on Windows), which is not included.
+          Supported games: Scarlet/Violet, Legends Z-A, Sword/Shield, Let's Go Pikachu / Eevee and Ultra Sun/Moon (what each gives: the README's table). Needs your own extracted RomFS. Scarlet/Violet, Legends Z-A and Sword/Shield also need your own Oodle library (`oo2core_9_win64.dll` on Windows), which is not included; Let's Go and Ultra Sun/Moon don't.
           EOF
           gh release create "build-$N" dist/* \
             --target "$GITHUB_SHA" \
