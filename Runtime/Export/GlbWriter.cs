@@ -63,16 +63,24 @@ namespace PokeModelExporter.Export
 
             // ---- Materials ----
             var materialIndex = new Dictionary<string, int>();
-            bool usesUnlit = false, usesVisibility = false;
+            bool usesUnlit = false, usesVisibility = false, usesTransform = false;
             var materials = new List<string>();
             foreach (var mat in model.Materials)
             {
                 var map = mapMaterial(mat);
+                // (padnon1) the colour and emission textures' UV transform (Unity's _ST) as KHR_texture_transform (glTF's v runs
+                // down: offset v = 1 - scale v - the _ST's)
+                string transform = "";
+                if (map.TextureTransform is float[] st && st.Length == 4)
+                {
+                    transform = $",\"extensions\":{{\"KHR_texture_transform\":{{\"offset\":[{F(st[2])},{F(1 - st[1] - st[3])}],\"scale\":[{F(st[0])},{F(st[1])}]}}}}";
+                    usesTransform = true;
+                }
                 var pbr = new List<string> { $"\"metallicFactor\":{F(map.Metallic)}", $"\"roughnessFactor\":{F(map.Roughness)}" };
                 if (map.BaseColorFactor != null)
                     pbr.Add($"\"baseColorFactor\":[{string.Join(",", Array.ConvertAll(map.BaseColorFactor, F))}]");
                 if (map.BaseColorTexture != null && imageIndex.TryGetValue(map.BaseColorTexture, out int bc))
-                    pbr.Add($"\"baseColorTexture\":{{\"index\":{bc}}}");
+                    pbr.Add($"\"baseColorTexture\":{{\"index\":{bc}{transform}}}");
                 if (map.MetallicRoughnessTexture != null && imageIndex.TryGetValue(map.MetallicRoughnessTexture, out int mr))
                     pbr.Add($"\"metallicRoughnessTexture\":{{\"index\":{mr}}}");
                 var parts = new List<string> { $"\"name\":{Str(mat.Name)}", $"\"pbrMetallicRoughness\":{{{string.Join(",", pbr)}}}" };
@@ -82,7 +90,7 @@ namespace PokeModelExporter.Export
                     parts.Add($"\"occlusionTexture\":{{\"index\":{ot}}}");
                 if (map.EmissiveTexture != null && imageIndex.TryGetValue(map.EmissiveTexture, out int et))
                 {
-                    parts.Add($"\"emissiveTexture\":{{\"index\":{et}}}");
+                    parts.Add($"\"emissiveTexture\":{{\"index\":{et}{transform}}}");
                     parts.Add("\"emissiveFactor\":[1,1,1]");
                 }
                 if (map.AlphaBlend) parts.Add("\"alphaMode\":\"BLEND\"");
@@ -249,6 +257,7 @@ namespace PokeModelExporter.Export
             var used = new List<string>();
             if (usesUnlit) used.Add("\"KHR_materials_unlit\"");
             if (usesVisibility) used.Add("\"KHR_node_visibility\"");
+            if (usesTransform) used.Add("\"KHR_texture_transform\"");
             if (used.Count > 0) j.Append($",\"extensionsUsed\":[{string.Join(",", used)}]");
             j.Append($",\"nodes\":[{string.Join(",", nodes)}]");
             if (meshes.Count > 0) j.Append($",\"meshes\":[{string.Join(",", meshes)}]");
@@ -553,6 +562,10 @@ namespace PokeModelExporter.Export
         // Game texture slots without a glTF role that engine shaders use (SSSMaskMap, LayerMaskMap, raw BaseColorMap,
         // DisplacementMap, NormalMap1) -> texture name; written as plain (linear) textures, listed in extras.maps.
         public readonly Dictionary<string, string> Maps = new Dictionary<string, string>();
+        // (padnon1) Unity's _ST (scale u, v, offset u, v) of the colour and emission textures, written as KHR_texture_transform
+        // (extensionsUsed only: a reader without it shows the raw UVs); null = none. The people's eyes: their rest cell of
+        // the face atlas, so a plain glTF importer (Blender's) shows the rest face; PokeSim sets the same _ST itself.
+        public float[] TextureTransform;
 
         public static MaterialMapping Default(MaterialData m)
         {

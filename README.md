@@ -22,10 +22,35 @@ Each game wants its own extracted RomFS. Commands that read Scarlet/Violet, Lege
 | Scarlet/Violet | `--game <folder>`: the RomFS holding `arc/data.trpfd` + `arc/data.trpfs` (or a folder with it in `update/`). The default is `Documents/PokeSim/Games/scarlet-violet`. | `glb`, `actor` | `person`, `chara` | `audio`, `audiotree` |
 | Legends Z-A | `--game <folder>`: its RomFS (same Trinity layout, `arc/` inside, or in `update/`) | `glb`, `actor` (Mega forms by form number, e.g. `actor 448 1` = Mega Lucario) | `za-person` | `audio` (same Wwise layout; cries are `PLAY_PV_<dex>`) |
 | Sword/Shield | first argument: the folder holding `bin/` (or `update/bin`, `base/bin`, `romfs/bin`) with `bin/pokemon/table/poke_resource_table.gfbpmcatalog` | `swsh-model <folder> <dex> [form] [--gmax] [--shiny] --out <dir>` | `swsh-person` | `swsh-sound` (takes its `sound/NX64/wwise/bank` folder) |
-| Let's Go Pikachu / Eevee | first argument: the folder holding `bin/` (or `romFS/bin`, `romfs/bin`, `update/bin`, `base/bin`) with `bin/pokemon/table/poke_resource_table.gfbpmcatalog`. Under `Documents/PokeSim/Games` the folder may be named `lets go pikachu`, `lets go eevee`, `lets-go` or anything starting with "lets go" | `lgpe-model <folder> <dex> [form] [--female] [--shiny] --out <dir>`: Kanto's 151 with their Alolan, Mega and female forms, and the partners Pikachu-Starter / Eevee-Starter from their own models; `lgpe-catalog` lists what the game has | `lgpe-person`, `lgpe-people` (its 106 people: bodies, battle motions, faces) | not yet |
+| Let's Go Pikachu / Eevee | first argument: the folder holding `bin/` (or `romFS/bin`, `romfs/bin`, `update/bin`, `base/bin`) with `bin/pokemon/table/poke_resource_table.gfbpmcatalog`. Under `Documents/PokeSim/Games` the folder may be named `lets go pikachu`, `lets go eevee`, `lets-go` or anything starting with "lets go" | `lgpe-model <folder> <dex> [form] [--female] [--shiny] [--all-clips] --out <dir>`: Kanto's 151 with their Alolan, Mega and female forms, and the partners Pikachu-Starter / Eevee-Starter from their own models; `lgpe-catalog` lists what the game has | `lgpe-person <folder> <id> [--all-clips] --out <dir>`, `lgpe-people` (its 106 people: bodies, battle motions, faces) | not yet |
 | Ultra Sun/Moon (3DS) | first argument: the RomFS holding `a/0/9/4` (or a folder with it in `update/RomFS`, `base/RomFS`) | `usum-model <RomFS> <dex> [form] [gender] [--shiny] [--zmoves <species name>] --out <dir>` | `usum-person` | `ctrvoice` (cries), `ctrsound` (`data/sound/niji_sound.bcsar`) |
 
 `actor`, `swsh-model`, `lgpe-model` and `usum-model` all write `model.glb` + `actor.json` in the same layout, so a game engine can import them the same way. A species or form the game has no model for prints an error and writes nothing.
+
+### Let's Go: every animation (`--all-clips`)
+
+By default `lgpe-model` and `lgpe-person` write what PokeSim uses: a chosen set of clips renamed to Scarlet/Violet's names. For another engine (Unreal, Godot, Blender), `--all-clips` exports every animation the game has, under the game's own names:
+
+| Command | Writes |
+|---|---|
+| `lgpe-model <folder> <dex> [form] --out <dir>` | `model.glb` (mesh, skeleton, baked textures) with PokeSim's clips (battle wait / idle / land / roar / attacks / damage / faint, field wait / walk / run, two emotes, the face clips), renamed (`00030_walk01_loop`...), root motion of walk / run pinned in place; `actor.json` (PokeSim's manifest) |
+| `lgpe-model ... --all-clips --out <dir>` | the same `model.glb` with **every** clip of the Pokémon's archive under its own name (`ba*` battle, `fi*` field, `kw*` emotes / sleeping / eating, `ri*` being ridden, `ev*` events, `eye01`, `mouth01`; the partners also `gg*`, `zz*`, the shoulder and touch clips), loop flags and events (`Pokemon/EffectStart`, `Pokemon/SEStart`...) as the files have them, root motion kept; `actor.json`; `face.json` (below). Lapras: 28 clips instead of 14, Pikachu 42 instead of 16, the partner Pikachu (`lgpe-model ... 25 8`) 208 |
+| `lgpe-person <folder> <id> --out <dir>` | `<id>.glb` (the body, no clips), `<id>_set.glb` (the skeleton alone with PokeSim's battle clips, renamed), `<id>_channels.txt` |
+| `lgpe-person ... --all-clips --out <dir>` | the same three, plus `<id>_all.glb`: the body **with every clip** of the person on it under the game's names (the battle list `ba*`, the field list `fi*` (wait, walk, run, turns, sitting, talking, riding `ri*`...), `ev*` event motions, the hero's and heroine's `sally01/02`, the face clips `zz9999_eye01` / `mouth01`), and `<id>_face.json`. Chase (`tr0001_00_hero`): 98 clips; Brock (`tr0008_00_rock`): 23 |
+
+Clips play at the game's own rate (30 or 60 fps; Blender resamples to its scene rate). Bone translations are in metres. Animation extras carry `loop`, `events` (seconds), `materialTracks`, `visibilityTracks`. The people's skeletons get helper nodes named `<bone>_ssc` (the games' segment-scale compensation, rebuilt for glTF), so `<id>_all.glb`'s node list can differ from `<id>.glb`'s: use the `_all` file's own skeleton.
+
+**Faces.** Eyes and mouths are cells of a texture atlas chosen by the material's UV offset (no blend shapes; the people's face has only jaw and lip bones). A plain glTF importer shows the rest face (the people's eye materials carry it as `KHR_texture_transform`) but not the blinks and expressions: those are in `face.json` / `<id>_face.json`, per clip at 30 fps:
+
+```
+{ "fps": 30,
+  "materials": { "EyeL": { "scale": [1, 1], "offset": [-1, 0] } },          // the rest transform
+  "clips": { "eye01": { "frames": 81,
+                        "uv": { "EyeL": [[-1, 0], [-1, 0], ... ] },        // per frame: the base colour texture's offset
+                        "visible": { "<mesh>": [1, 1, ...] } } } }         // per frame: mesh shown (1) / hidden (0)
+```
+
+The offset is a `KHR_texture_transform` offset (glTF's v down) used with the material's `scale`: `uv' = uv * scale + offset`. In Blender that is a Mapping node in front of the image (location `(u, 1 - scale_v - v)`, scale `scale`); in Unreal a material parameter (a texture-coordinate offset) set from the clip's curve or an anim notify. Offsets hold until the next change (the cells step, they don't blend). `eye01` / `mouth01` (`zz9999_*` for people) are libraries of the face's cells in order (open, half, shut...), not a playable animation.
 
 Research tools for format work (they take raw files or archive entries, not a Dex number): `ctrmodel`, `ctrmotion`, `ctrmouth`, `ctrtex`, `ctrfind`, `ctrraw`, `ctr-z*`, `spbd`, `spbdtex`, `sesd`, the other `swsh-*` commands (`swsh-inspect`, `swsh-compare`, `swsh-glb`, `swsh-import`, `swsh-ptcl`, `swsh-bseq`...), and most Scarlet/Violet commands after `info` in the list below.
 
@@ -40,6 +65,17 @@ Research tools for format work (they take raw files or archive entries, not a De
 ```
 dotnet run --project Cli -- glb 654 --game <RomFS folder> --oodle <oo2core_9_win64.dll> --out braixen.glb
 ```
+
+The release program runs the same commands without `dotnet run --project Cli --` (`pokemodelexporter.exe` on Windows, `./pokemodelexporter-linux-x64` on Linux). Let's Go, for example:
+
+```
+pokemodelexporter.exe lgpe-model ".\lets-go" 25 --out ".\exports\pikachu"
+pokemodelexporter.exe lgpe-model ".\lets-go" 131 --all-clips --out ".\exports\lapras"
+pokemodelexporter.exe lgpe-person ".\lets-go" tr0001_00_hero --all-clips --out ".\exports\chase"
+pokemodelexporter.exe lgpe-people ".\lets-go"
+```
+
+`--all-clips` exports every animation the Pokémon or person has, under the game's own names, instead of the set PokeSim uses (for a person: an extra `<id>_all.glb`, the body with every clip on it), plus a `face.json` for the eye and mouth animations: see [Let's Go: every animation](#lets-go-every-animation---all-clips). `lgpe-people` lists the people's ids.
 
 Pokémon are chosen by **National Dex number** (plus optional form and gender numbers). The game keys its catalog by its own internal species numbers, which differ from the Dex for most of Gen 9; the game's species table (`personal_array.bin`) links the two (Tinkaton #959 is internal 1002), and the catalog then gives the model folder (Braixen #654 lives in `pm0718`). The mapping was verified by base stats for all 733 species in the game, and `SvPersonal.Stats` lets callers check it against their own data.
 

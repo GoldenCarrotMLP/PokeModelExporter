@@ -30,7 +30,7 @@ namespace PokeModelExporter.Sword
     public static class SwshPeople
     {
         // The output's version (PokeSim's SwshTrainerBodies / TrainerMotions stamps): bump when either export changes.
-        public const int Version = 1;
+        public const int Version = 2; // (2, padnon1: the eyes' rest cell also as KHR_texture_transform, for plain glTF importers)
 
         // The people's joint indices count every bone (SwshModelReader palette 2): numbered as the Pokemon's (the skinning
         // bones of type 1 only) the arms' twist helpers (L/RArmEX, ForeArmEX, HandEX: type 1 too, but the numbering slips
@@ -98,6 +98,10 @@ namespace PokeModelExporter.Sword
         {
             public byte[] Glb;
             public readonly List<string> Notes = new List<string>();
+            // (export-all, allClips only) by clip name (the game's): its face UV offsets and decal visibility (Channels)
+            public readonly Dictionary<string, Channels> Channels = new Dictionary<string, Channels>();
+            // By face material: its rest _ST (scale u, v, offset u, v; Unity's convention, as the channels' "uv:" offsets)
+            public readonly Dictionary<string, float[]> FaceST = new Dictionary<string, float[]>();
         }
 
         // The person's model as a GLB (null when the game has none by that id).
@@ -110,7 +114,13 @@ namespace PokeModelExporter.Sword
         // (lgpe1) The body from its model's archive and its battle clips' (the same archive in Let's Go: LgpePeople), the
         // clips named by clipName (id, clip) -> PokeSim's name or null.
         // faceLayers: an eye atlas's colour layer (Let's Go's iris) baked under its holes (SwshMaterials.Bake).
-        internal static Body ExportBody(SwshPack pack, SwshPack battle, string id, Func<string, string, string> clipName, bool faceLayers = false)
+        // allClips (export-all 2026-12-09, for other engines): the body carries every clip of the motion archive under the
+        // game's own name (battle and field lists, events, sally, face clips: nothing renamed or left out), loops and events as
+        // the files say, the decal meshes' visibility as the clips' visibility tracks; the scale compensation's helpers then
+        // follow every clip (so this file's node list may differ from the plain body's), the face atlases are those any clip
+        // slides, and Body.Channels holds each clip's face UV offsets and decal visibility (as the set's). The decal meshes
+        // start hidden as on the plain body (by the battle stance, clipName's). False: the plain body, as before.
+        internal static Body ExportBody(SwshPack pack, SwshPack battle, string id, Func<string, string, string> clipName, bool faceLayers = false, bool allClips = false)
         {
             var result = new Body();
             var modelFile = pack.ReadNamed(Short(id) + ".gfbmdl") ?? pack.ModelFile;
@@ -131,10 +141,28 @@ namespace PokeModelExporter.Sword
                 }
             else foreach (var mesh in model.Meshes) if (mesh.Name.EndsWith("_vis", StringComparison.Ordinal) && mesh.Name.Contains("_etc")) mesh.Hidden = true;
 
-            // The same helper nodes the set's skeleton gets (ScaleCompensation over the same clips), then no clips.
-            model.Animations.AddRange(clips.Select(c => c.Item1));
-            ScaleCompensation.Apply(model);
-            model.Animations.Clear();
+            if (allClips && battle != null)
+            {
+                // (export-all) every clip, the game's names; the face materials any of them slides
+                var all = ReadClips(battle, id, model, result.Notes, (_, clip) => clip, raw: true);
+                faces = FaceMaterials(read, all.Select(c => c.Item2));
+                var materials = read.Materials.ToDictionary(m => m.Name);
+                var meshes = new HashSet<string>(model.Meshes.Select(m => m.Name));
+                foreach (var (clip, data) in all)
+                {
+                    result.Channels[clip.Name] = Sample(clip, data, faces, materials, meshes);
+                    clip.VisibilityTracks.AddRange(SwshReaders.ReadVisibility(data).Where(v => meshes.Contains(v.Mesh)));
+                    model.Animations.Add(clip);
+                }
+                ScaleCompensation.Apply(model);
+            }
+            else
+            {
+                // The same helper nodes the set's skeleton gets (ScaleCompensation over the same clips), then no clips.
+                model.Animations.AddRange(clips.Select(c => c.Item1));
+                ScaleCompensation.Apply(model);
+                model.Animations.Clear();
+            }
 
             var baked = SwshMaterials.Bake(read, pack, faces, result.Notes, layerOnBlank: true, faceLayers: faceLayers);
             foreach (var m in read.Materials)
@@ -144,6 +172,11 @@ namespace PokeModelExporter.Sword
                 if (data == null) continue;
                 var st = RestST(m);
                 data.Floats["FaceSTx"] = st.X; data.Floats["FaceSTy"] = st.Y; data.Floats["FaceSTz"] = st.Z; data.Floats["FaceSTw"] = st.W;
+                result.FaceST[m.Name] = new[] { st.X, st.Y, st.Z, st.W };
+                // (padnon1) also as the textures' KHR_texture_transform: a plain glTF importer (Blender's) shows the rest face
+                // (Let's Go's hero showed both drawn eyes on Reye and skin on Leye); PokeSim's SetupSwshFace overwrites the _ST
+                // glTFast makes of it with the same value
+                if (baked.Mappings.TryGetValue(m.Name, out var mapping)) mapping.TextureTransform = new[] { st.X, st.Y, st.Z, st.W };
             }
             result.Glb = GlbWriter.Write(model, baked.Textures, m => baked.Mappings[m.Name], null);
             return result;
@@ -306,7 +339,8 @@ namespace PokeModelExporter.Sword
         }
 
         // The battle archive's clips PokeSim keeps, renamed, translations in metres, with only the model's bones.
-        static List<(AnimationData, byte[])> ReadClips(SwshPack battle, string id, ModelData model, List<string> notes, Func<string, string, string> clipName)
+        // raw (export-all): the loop flag and events as the file has them (else: loop by the name's "_loop", no events).
+        static List<(AnimationData, byte[])> ReadClips(SwshPack battle, string id, ModelData model, List<string> notes, Func<string, string, string> clipName, bool raw = false)
         {
             var bones = new HashSet<string>(model.Nodes.Select(n => n.Name));
             var list = new List<(AnimationData, byte[])>();
@@ -322,6 +356,7 @@ namespace PokeModelExporter.Sword
                 foreach (var t in clip.Tracks)
                     if (t.Translation != null)
                         for (int i = 0; i < t.Translation.Values.Length; i++) t.Translation.Values[i] *= SwshModelReader.Unit;
+                if (raw) { list.Add((clip, data)); continue; }
                 clip.Loop = name.EndsWith("_loop", StringComparison.Ordinal);
                 clip.Events.Clear();
                 list.Add((clip, data));

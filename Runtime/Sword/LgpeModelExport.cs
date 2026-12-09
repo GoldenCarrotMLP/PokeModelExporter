@@ -18,12 +18,15 @@ namespace PokeModelExporter.Sword
     //     are hidden at rest and their visibility taken out of the clips (the game sets them from the save, not the clips:
     //     every battle clip keys both tails on); the key's gender shows its tail;
     //   - no battle heights (the config's fields 8 / 9 aren't Sword/Shield's model / battle heights here).
+    // allClips (export-all 2026-12-09, owner: a user making his own game in Unreal needs every animation): every clip of the
+    // archive under the game's own name (ba*, fi*, kw*, ri*, ev*, eye01 / mouth01...), loops and events as the files say,
+    // on the same skeleton in the same model.glb (SwshModelExport.Dialect.AllClips); false: PokeSim's curated set, unchanged.
     // Version: the output's (PokeSim's GameModels.LgpeStamp: Let's Go's models reconvert when it changes).
     public static class LgpeModelExport
     {
-        public const int Version = 1;
+        public const int Version = 2; // (2, padnon1: the iris under every cell at its rest place: Lapras's and Rattata's right eye)
 
-        public static SwshModelExport.Result Export(LgpeGame game, LgpeGame.Model model, int species, int form, int gender, bool shiny, Action<string> log = null)
+        public static SwshModelExport.Result Export(LgpeGame game, LgpeGame.Model model, int species, int form, int gender, bool shiny, Action<string> log = null, bool allClips = false)
         {
             var pack = game.OpenPack(model, log) ?? throw new InvalidOperationException(model.Archive + " missing");
             string own = model.Short.Substring(0, 6), tail = gender == 1 ? own + "_01_tailSkin_vis" : own + "_00_tailSkin_vis";
@@ -35,6 +38,7 @@ namespace PokeModelExporter.Sword
                 Palette = 2,
                 FaceLayers = true,
                 Heights = false,
+                AllClips = allClips,
                 Shiny = shiny && !model.Partner,
                 ClipVisibility = mesh => !Dressup(mesh),
                 HiddenAtRest = mesh => Dressup(mesh) && mesh != tail,
@@ -57,7 +61,7 @@ namespace PokeModelExporter.Sword
 
         static IEnumerable<SvAnimController.FaceLayer> PartnerEyes(ModelData model, int species)
         {
-            var clip = model.Animations.FirstOrDefault(a => a.Name == "08000_eye01");
+            var clip = model.Animations.FirstOrDefault(a => a.Name == "08000_eye01") ?? model.Animations.FirstOrDefault(a => a.Name == "eye01");
             if (clip == null || !PartnerEyeBlocks.TryGetValue(species, out var b)) yield break;
             float n = Math.Max(1, clip.FrameCount - 1);
             var eye = new SvAnimController.FaceLayer { Name = "eye01", Clip = clip.Name, Parameter = "eye_int" };

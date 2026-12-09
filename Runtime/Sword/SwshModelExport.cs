@@ -83,6 +83,10 @@ namespace PokeModelExporter.Sword
             public Func<string, bool> ClipVisibility; // false: the clips' visibility tracks of this mesh left out
             public Func<string, bool> HiddenAtRest;   // true: the mesh hidden at rest
             public Func<ModelData, IEnumerable<SvAnimController.FaceLayer>> Faces; // face layers of its own where the atlases give none
+            // (export-all 2026-12-09, for other engines) every clip of the archive under its own name (nothing renamed or left
+            // out), its loop flag and events as the file has them, root motion kept (no PinOrigin); the face clips' material
+            // tracks as with the curated set. False: PokeSim's curated set (SvName), byte for byte as before.
+            public bool AllClips;
         }
 
         // moves: the signature moves its species owns (SwshSource.MovesOf), written as actor.json's "moves" as an SV owner's are
@@ -117,7 +121,8 @@ namespace PokeModelExporter.Sword
             var faceData = new Dictionary<string, (byte[] Data, int Frames)>();
             foreach (var kv in pack.Clips.OrderBy(k => k.Key, StringComparer.Ordinal))
             {
-                string name = SvName(kv.Key);
+                bool all = dialect?.AllClips ?? false;
+                string name = all ? kv.Key : SvName(kv.Key);
                 if (name == null) continue;
                 byte[] data;
                 AnimationData clip;
@@ -127,14 +132,15 @@ namespace PokeModelExporter.Sword
                 foreach (var t in clip.Tracks)
                     if (t.Translation != null)
                         for (int i = 0; i < t.Translation.Values.Length; i++) t.Translation.Values[i] *= SwshModelReader.Unit;
-                if (Loops.Any(l => name.EndsWith(l, StringComparison.Ordinal))) clip.Loop = true;
-                clip.Events = SwshImport.SvEvents(clip.Events);
+                if (!all && Loops.Any(l => name.EndsWith(l, StringComparison.Ordinal))) clip.Loop = true;
+                if (!all) clip.Events = SwshImport.SvEvents(clip.Events);
                 clip.VisibilityTracks.AddRange(SwshReaders.ReadVisibility(data).Where(v => model.Meshes.Any(m => m.Name == v.Mesh) && (dialect?.ClipVisibility == null || dialect.ClipVisibility(v.Mesh))));
                 bool faceMoves = FaceTracks(clip, SwshReaders.ReadMaterialTracks(data), faceMaterials, model, materials);
                 if (matTracks != null) SwshMaterialTracks.AddTracks(matTracks, data, clip, faceMaterials);
-                if (name.Contains("walk01_loop") || name.Contains("run01_loop")) PinOrigin(clip);
+                if (!all && (name.Contains("walk01_loop") || name.Contains("run01_loop"))) PinOrigin(clip);
                 // A body clip that changes the face itself keeps it (as Scarlet/Violet's attack clips): no blinks over it.
-                if (faceMoves && !name.StartsWith("08", StringComparison.Ordinal)) controller.ClipFlags[name] = new List<string> { "blink_disable" };
+                bool faceClip = all ? kv.Key == "eye01" || kv.Key == "mouth01" || kv.Key.StartsWith("loop0", StringComparison.Ordinal) : name.StartsWith("08", StringComparison.Ordinal);
+                if (faceMoves && !faceClip) controller.ClipFlags[name] = new List<string> { "blink_disable" };
                 if (kv.Key == "eye01" || kv.Key == "mouth01") faceData[kv.Key] = (data, clip.FrameCount);
                 model.Animations.Add(clip);
             }
@@ -146,7 +152,7 @@ namespace PokeModelExporter.Sword
                 if (!faceData.TryGetValue(clipKey, out var fd)) continue;
                 var open = SwshFace.Openness(fd.Data, a, fd.Frames);
                 if (open == null) continue;
-                var layer = FaceLayer(a.Layer, SvName(clipKey), open, Cells(fd.Data, a, fd.Frames));
+                var layer = FaceLayer(a.Layer, dialect?.AllClips == true ? clipKey : SvName(clipKey), open, Cells(fd.Data, a, fd.Frames));
                 if (layer != null) { controller.Faces.Add(layer); result.Notes.Add($"face {layer.Name}: " + string.Join(", ", layer.Poses.Select(p => $"{p.Name} {p.Time:0.###}"))); }
             }
             if (dialect?.Faces != null)
@@ -163,7 +169,10 @@ namespace PokeModelExporter.Sword
             ScaleCompensation.Apply(model);
 
             // ---- Materials and the file ----
-            var baked = SwshMaterials.Bake(read, pack, faceMaterials, result.Notes, layerOnBlank: true, faceLayers: dialect?.FaceLayers ?? false);
+            // (padnon1) the atlases' grids, for the face layers' rest cells
+            var grids = new Dictionary<string, (int, int)>();
+            foreach (var a in atlases) foreach (var name in a.Materials) grids[name] = (a.Columns, a.Rows);
+            var baked = SwshMaterials.Bake(read, pack, faceMaterials, result.Notes, layerOnBlank: true, faceLayers: dialect?.FaceLayers ?? false, faceGrids: grids);
             result.Glb = GlbWriter.Write(model, baked.Textures, m => baked.Mappings[m.Name], null);
             var (modelHeight, battleHeight) = pack.BattleSize;
             var entry = new SvCatalog.Entry(species, form, gender, pack.Model, "", "", new string[0], new string[0], "");
@@ -350,8 +359,9 @@ namespace PokeModelExporter.Sword
             public readonly Dictionary<string, MaterialMapping> Mappings = new Dictionary<string, MaterialMapping>();
         }
 
-        public static Result Bake(SwshModelReader.Result model, SwshPack pack, HashSet<string> faceMaterials, List<string> notes, bool layerOnBlank = false, bool faceLayers = false) =>
-            Bake(model, file => pack.ReadNamed(file + ".bntx"), faceMaterials, notes, layerOnBlank, faceLayers);
+        public static Result Bake(SwshModelReader.Result model, SwshPack pack, HashSet<string> faceMaterials, List<string> notes, bool layerOnBlank = false, bool faceLayers = false,
+            IReadOnlyDictionary<string, (int Columns, int Rows)> faceGrids = null) =>
+            Bake(model, file => pack.ReadNamed(file + ".bntx"), faceMaterials, notes, layerOnBlank, faceLayers, faceGrids);
 
         // readTexture: a texture's .bntx by its name (the material's file name), null when missing (scene models: their
         // folder's files, SwshEffectModel).
@@ -365,7 +375,16 @@ namespace PokeModelExporter.Sword
         // SwitchPriority: the colour over the layer). The layer is sampled at the mesh's UVs, whichever cell the clips show; its
         // tiles repeat on the atlas's grid (a quarter in V, half in U mirrored), so each kept cell takes the layer at the mesh UVs
         // its rest cell maps there: uv = (g - base) / scale + translation (g the game's atlas coordinate, unfolded).
-        public static Result Bake(SwshModelReader.Result model, Func<string, byte[]> readTexture, HashSet<string> faceMaterials, List<string> notes, bool layerOnBlank = false, bool faceLayers = false)
+        // (padnon1, a player's report: Lapras's and Rattata's right eye blank) The layer's base is in the mesh's UV units,
+        // before the scale: (uv - translation + base) x scale. Read as the colour's (after the scale), EyeR (the mirror
+        // image of EyeL's cell: Lapras's both eyes share Layer1 scale 4, translation 1, base 0.25, mirrored in U) sampled
+        // the plain side of the iris tile and showed white; with it before the scale the two eyes see the iris as mirror
+        // images (the people's layers have base 0: the same either way). faceGrids (material -> the atlas's columns x rows,
+        // SwshFace): each cell then takes the layer at the material's own rest cell (where its mesh's UVs sit, the cell
+        // offset kept), so a mirrored rest cell (EyeR's: the copy's last column) and every cell its clips move to get the
+        // iris at the same place; without a grid, the mesh UVs the texel's own position maps to (the people's bake).
+        public static Result Bake(SwshModelReader.Result model, Func<string, byte[]> readTexture, HashSet<string> faceMaterials, List<string> notes, bool layerOnBlank = false, bool faceLayers = false,
+            IReadOnlyDictionary<string, (int Columns, int Rows)> faceGrids = null)
         {
             var result = new Result();
             var decoded = new Dictionary<string, Bntx.Texture>();
@@ -456,6 +475,21 @@ namespace PokeModelExporter.Sword
                 var (eu, ev) = Wrap(m, "EmissionMaskTex");
                 float lsu = m.Value("Layer1UVScaleU", 1), lsv = m.Value("Layer1UVScaleV", 1), ltu = m.Value("Layer1UVTranslateU", 0), ltv = m.Value("Layer1UVTranslateV", 0);
                 float lbu = m.Value("Layer1BaseU", 0), lbv = m.Value("Layer1BaseV", 0);
+                // (padnon1) the rest cells of the material's mesh (its triangles' centres), in the baked texture's cells
+                // (sx x columns across: a mirrored axis's two copies are one period of the game's sampler)
+                int gridU = 0, gridV = 0;
+                HashSet<int> restU = null, restV = null;
+                if (under && faceGrids != null && faceGrids.TryGetValue(m.Name, out var grid))
+                {
+                    int nu = sx * grid.Columns, nv = sy * grid.Rows;
+                    restU = new HashSet<int>(); restV = new HashSet<int>();
+                    foreach (var c in Centres(model.Model, m.Name))
+                    {
+                        restU.Add(Mod((int)Math.Floor(((c.X - tu) * su + bu) * grid.Columns), nu));
+                        restV.Add(Mod((int)Math.Floor(((c.Y - tv) * sv + bv) * grid.Rows), nv));
+                    }
+                    if (restU.Count > 0) { gridU = grid.Columns; gridV = grid.Rows; }
+                }
                 var l = new byte[4];
                 var e = new byte[4];
                 for (int y = 0; y < h; y++)
@@ -470,8 +504,14 @@ namespace PokeModelExporter.Sword
                         if (under)
                         {
                             // the mesh UV this texel shows at the rest cell, the layer there, under the atlas by its alpha
-                            float mu = (gu - bu) / (Math.Abs(su) > 1e-6f ? su : 1) + tu, mv = (gv - bv) / (Math.Abs(sv) > 1e-6f ? sv : 1) + tv;
-                            Sample(layer, (mu - ltu) * lsu + lbu, (mv - ltv) * lsv + lbv, lu, lv, l, 0);
+                            float ru = gu, rv = gv;
+                            if (gridU > 0)
+                            {
+                                ru += ToRest(restU, (int)Math.Floor(gu * gridU), sx * gridU) / (float)gridU;
+                                rv += ToRest(restV, (int)Math.Floor(gv * gridV), sy * gridV) / (float)gridV;
+                            }
+                            float mu = (ru - bu) / (Math.Abs(su) > 1e-6f ? su : 1) + tu, mv = (rv - bv) / (Math.Abs(sv) > 1e-6f ? sv : 1) + tv;
+                            Sample(layer, (mu - ltu + lbu) * lsu, (mv - ltv + lbv) * lsv, lu, lv, l, 0);
                             float a = color[o + 3] / 255f;
                             for (int c = 0; c < 3; c++) color[o + c] = (byte)Math.Round(l[c] + (color[o + c] - l[c]) * a);
                             color[o + 3] = 255;
@@ -505,6 +545,37 @@ namespace PokeModelExporter.Sword
             }
             return result;
         }
+
+        // (padnon1) The centres of the triangles drawn with this material in its first UV set (the game's: v up; stored v down).
+        static IEnumerable<Vector2> Centres(ModelData model, string material)
+        {
+            foreach (var mesh in model.Meshes)
+            {
+                if (mesh.TexCoords.Count == 0 || mesh.TexCoords[0] == null) continue;
+                var uv = mesh.TexCoords[0];
+                foreach (var sub in mesh.SubMeshes)
+                    if (sub.Material == material)
+                        for (int i = 0; i + 2 < sub.Indices.Length; i += 3)
+                        {
+                            var c = (uv[sub.Indices[i]] + uv[sub.Indices[i + 1]] + uv[sub.Indices[i + 2]]) / 3;
+                            yield return new Vector2(c.X, 1 - c.Y);
+                        }
+            }
+        }
+
+        // (padnon1) The cell step (-n/2..n/2) from cell k to the nearest rest cell on a ring of n cells (0 when k is one).
+        static int ToRest(HashSet<int> rest, int k, int n)
+        {
+            k = Mod(k, n);
+            for (int d = 0; d <= n / 2; d++)
+            {
+                if (rest.Contains(Mod(k + d, n))) return d;
+                if (rest.Contains(Mod(k - d, n))) return -d;
+            }
+            return 0;
+        }
+
+        static int Mod(int a, int n) => ((a % n) + n) % n;
 
         // The vertices drawn with this material take their second UV set as their first (the bake is over the first), when the
         // mesh has one and no other material of the mesh draws those vertices; false (left as it is) otherwise.

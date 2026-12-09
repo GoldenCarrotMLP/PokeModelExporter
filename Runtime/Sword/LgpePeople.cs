@@ -27,7 +27,7 @@ namespace PokeModelExporter.Sword
     public static class LgpePeople
     {
         // The output's version (PokeSim's LgpeTrainerBodies / TrainerMotions stamps): bump when either export changes.
-        public const int Version = 1;
+        public const int Version = 2; // (2, padnon1: the eyes' rest cell also as KHR_texture_transform, for plain glTF importers)
 
         public const string Folder = "archive/chara/data/tr/";
 
@@ -78,6 +78,17 @@ namespace PokeModelExporter.Sword
         {
             var pack = Open(game, id);
             return pack == null ? null : SwshPeople.ExportBody(pack, pack, id, ClipName, faceLayers: true);
+        }
+
+        // (export-all 2026-12-09, owner: a user making his own game in Unreal needs every animation) The body with every clip
+        // of the person's archive on it, under the game's own names (the battle and field lists, sally01 / 02, the event
+        // waits, the face clips zz9999_eye01 / mouth01, the riding and event motions...): one file another engine imports as a
+        // skinned mesh with its animations (SwshPeople.ExportBody allClips). Its Channels: each clip's eye-atlas UV offsets
+        // and decal visibility, which a glTF animation can't carry. Not PokeSim's input (that is ExportBody + ExportSet).
+        public static SwshPeople.Body ExportAll(LgpeGame game, string id)
+        {
+            var pack = Open(game, id);
+            return pack == null ? null : SwshPeople.ExportBody(pack, pack, id, ClipName, faceLayers: true, allClips: true);
         }
 
         public static SwshPeople.Set ExportSet(LgpeGame game, string id)
