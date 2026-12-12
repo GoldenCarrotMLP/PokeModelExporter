@@ -1371,7 +1371,8 @@ switch (rest[0])
             var anim = new AnimationData { Name = Path.GetFileNameWithoutExtension(path) };
             TrinityCurveReader.Read(data, anim);
             Console.WriteLine($"{path}: {anim.FrameCount} frames @ {anim.FramesPerSecond} fps");
-            string Keys<T>(Keys<T> k, Func<T, string> f) => k == null ? "-" : string.Join(" ", k.Times.Select((t, i) => $"f{t:0.#}={f(k.Values[i])}"));
+            // "=" a key that goes on linearly to the next, "|" one held until the next (Keys.Linear false)
+            string Keys<T>(Keys<T> k, Func<T, string> f) => k == null ? "-" : string.Join(" ", k.Times.Select((t, i) => $"f{t:0.#}{(k.Linear != null && !k.Linear[i] ? "|" : "=")}{f(k.Values[i])}"));
             string F(float v) => v.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
             foreach (var t in anim.MaterialTracks)
                 Console.WriteLine($"  material {t.Mesh} / {t.Material} . {t.Parameter}\n    R {Keys(t.R, F)}\n    G {Keys(t.G, F)}\n    B {Keys(t.B, F)}\n    A {Keys(t.A, F)}");

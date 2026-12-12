@@ -789,7 +789,7 @@ namespace PokeModelExporter.Scarlet
     //     clips: { name: { duration, loop, rootSpeed (walk/run loops: their pinned root motion, model units/s),
     //                      events: [{type, time, duration, params}],
     //                      visibility: [{mesh, visible} | {mesh, keys: [[t, bool]]}],
-    //                      material: [{mesh, material, parameter, r|g|b|a: [[t, v]]}] } } }
+    //                      material: [{mesh, material, parameter, r|g|b|a: [[t, v] | [t, v, held 1 / linear 0]]}] } } }
     // Times in seconds.
     public static class ActorManifest
     {
@@ -920,7 +920,15 @@ namespace PokeModelExporter.Scarlet
                     {
                         if (keys == null) continue;
                         w.Name(name).BeginArray();
-                        for (int k = 0; k < keys.Times.Length; k++) w.BeginArray().Value(keys.Times[k] / fps).Value(keys.Values[k]).EndArray();
+                        // A third number where the file says how the key goes on (Keys.Linear, a .tracm key's interpolation):
+                        // 1 = held until the next key, 0 = linear to it. Eye atlases step their UV between cells (Galar
+                        // Slowpoke's blink: every key held); a lid's slide or a colour's flicker is linear.
+                        for (int k = 0; k < keys.Times.Length; k++)
+                        {
+                            w.BeginArray().Value(keys.Times[k] / fps).Value(keys.Values[k]);
+                            if (keys.Linear != null && k < keys.Linear.Length) w.Value(keys.Linear[k] ? 0 : 1);
+                            w.EndArray();
+                        }
                         w.EndArray();
                     }
                     w.EndObject();
