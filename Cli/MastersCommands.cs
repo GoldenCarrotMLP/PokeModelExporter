@@ -8,10 +8,11 @@ using PokeModelExporter.Masters;
 // Pokemon Masters EX (mtr1 2026-12-13): its trainers as PokeSim converts them (MastersGame, Lmd, MastersPeople). Reads the
 // player's own extracted files (Trainers/<actor>/...; nothing decrypted).
 //   masters-actors <masters folder>                       every actor: model, motions, outfit folder it plays its motions from
-//   masters-person <masters folder> <actor> [--clips idle,join] --out <dir>
+//   masters-person <masters folder> <actor> [--clips idle,join] [--set] --out <dir>
 //       <actor>.glb: the body (skeleton, skin, meshes, materials with their ETC2 textures as PNG) with the named motions on it
 //       as glTF animations (clip names as the actor's ActorConfig ends them: idle, join, start_battle, direct, switch_out,
-//       222_pose_03_battlefin...; or an animation id: 10, 30, 10001)
+//       222_pose_03_battlefin...; or an animation id: 10, 30, 10001). --set: also <actor>_set.glb (the battle set PokeSim
+//       converts: the skeleton with the clips under Scarlet/Violet's part names) and <actor>_channels.txt
 //   masters-lmd <file.lmd>                                an LMD's contents (bones, materials, meshes and their layouts, clips)
 //   masters-ktx <file.ktx> --out <file.png>               a texture decoded (ETC2 / EAC)
 // <masters folder>: the game's folder (holding Trainers/: the owner's "Masters EX", the server's "masters-ex"), or a games
@@ -55,6 +56,18 @@ static class MastersCommands
                 File.WriteAllBytes(file, body.Glb);
                 foreach (var note in body.Notes) Console.WriteLine(note);
                 Console.WriteLine($"wrote {file}");
+                if (rest.Contains("--set"))
+                {
+                    // (mtr3) the battle set as PokeSim converts it: the skeleton with the clips under Scarlet/Violet's part
+                    // names, and each clip's channels' names
+                    var set = MastersPeople.ExportSet(game, actor);
+                    if (set == null) { Console.WriteLine($"{actor}: no battle set"); return 0; }
+                    foreach (var note in set.Notes) Console.WriteLine("set: " + note);
+                    File.WriteAllBytes(Path.Combine(dir, actor + "_set.glb"), set.Glb);
+                    File.WriteAllLines(Path.Combine(dir, actor + "_channels.txt"),
+                        set.Channels.OrderBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => $"{kv.Key}\t{kv.Value.Frames} frames\t{string.Join(" ", kv.Value.Names)}"));
+                    Console.WriteLine($"wrote {Path.Combine(dir, actor + "_set.glb")} and {actor}_channels.txt");
+                }
                 return 0;
             }
             case "masters-lmd":

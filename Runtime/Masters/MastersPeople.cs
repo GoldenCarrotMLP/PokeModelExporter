@@ -7,6 +7,7 @@ using System.Numerics;
 using PokeModelExporter.Export;
 using PokeModelExporter.Formats;
 using PokeModelExporter.Model;
+using PokeModelExporter.Sword;
 
 namespace PokeModelExporter.Masters
 {
@@ -28,12 +29,16 @@ namespace PokeModelExporter.Masters
     //     (u_constantColor0) and the overall tint (u_constantColor5) as colours, the outline's weight and id and the bloom as
     //     floats, read from the .material's value records. Double-sided: hair and fur cards face both ways in the game.
     //   - Motions: a clip's tracks are local scale / rotation / translation on normalised times (0 to 1 of the duration);
-    //     written at the clip's frame rate (frames = time x duration x fps). The face clips (_uv.lmd) and the camera clips
-    //     are not written yet.
+    //     written at the clip's frame rate (frames = time x duration x fps). The camera clips are not written.
+    //   - The face (mtr3): the .figure's face material shows one cell of a 4 x 4 atlas; the mesh's UVs cover the first, the
+    //     face clips (_uv.lmd, track "uv0") move it in 0.25 steps. The body carries the face material's rest _ST (1, 1, 0, 0)
+    //     in its extras ("FaceSTx-w", as Sword/Shield's and Let's Go's people), and the set (ExportSet) each clip's cells as
+    //     "uv:<material>@u/@v" channels: Unity's _ST offset (-u, +v) of the file's (u, v) (the game samples at uv - offset with
+    //     the image's rows top-down; Unity's v runs up), held key to key: cells switch, never slide.
     public static class MastersPeople
     {
-        // The output's version (PokeSim's caches, later): bump when the export changes.
-        public const int Version = 1;
+        // The output's version (PokeSim's MastersTrainerBodies / TrainerMotions stamps): bump when either export changes.
+        public const int Version = 2; // (2, mtr3: the face material's FaceST extras; ExportSet)
 
         public sealed class Body
         {
@@ -282,7 +287,12 @@ namespace PokeModelExporter.Masters
                     if (kv.Value.Length == 4) data.Colors[kv.Key] = new Vector4(kv.Value[0], kv.Value[1], kv.Value[2], kv.Value[3]);
                     else if (kv.Value.Length == 1) data.Floats[kv.Key] = kv.Value[0];
                 }
-                if (files.FaceMaterial == name) data.ShaderOptions["Face"] = "uv0";
+                if (FaceMaterialOf(files, new[] { name }) == name)
+                {
+                    // (mtr3) the face atlas's rest cell: the mesh's UVs as they are; the set's "uv:" channels move it
+                    data.ShaderOptions["Face"] = "uv0";
+                    data.Floats["FaceSTx"] = 1; data.Floats["FaceSTy"] = 1; data.Floats["FaceSTz"] = 0; data.Floats["FaceSTw"] = 0;
+                }
                 model.Materials.Add(data);
                 mappings[name] = map;
             }
@@ -384,6 +394,283 @@ namespace PokeModelExporter.Masters
             var q = new Quaternion[c.Count];
             for (int i = 0; i < q.Length; i++) q[i] = Quaternion.Normalize(new Quaternion(c.Values[i * 4], c.Values[i * 4 + 1], c.Values[i * 4 + 2], c.Values[i * 4 + 3]));
             return q;
+        }
+
+        // ---- the face material ----
+
+        // Which of the mesh's material names is the .figure's face (the one its "uv0" clips move): by name, else by the name
+        // without its actor id (an EX folder's figure names its own "M_ch0000_40_red_01_face" for the mesh's
+        // "M_ch0000_40_red_face"). Null: none.
+        static string FaceMaterialOf(MastersGame.ModelFiles files, IEnumerable<string> meshMaterials)
+        {
+            if (files.FaceMaterial == null) return null;
+            var names = meshMaterials.ToList();
+            if (names.Contains(files.FaceMaterial)) return files.FaceMaterial;
+            string key = WithoutActor(files.FaceMaterial);
+            var same = names.Where(n => WithoutActor(n) == key).ToList();
+            return same.Count == 1 ? same[0] : null;
+        }
+
+        // ---- the battle set (mtr3) ----
+
+        // The actor's motion -> PokeSim's battle part (TrainerMotions.Part; read from each clip on Cynthia, Grimsley, Steven:
+        // Docs/masters-research.md "How our pipeline would take it"):
+        //   110_idle (2 s loop) the stance; 110_start_battle (3.3 s, no ball) the entrance's pose; 110_join (1.1 s: the ball rides
+        //   REffBall out of the hand at ~0.7 s, 2.5 m away by the end) the throw, also the entrance's end (the send-out);
+        //   110_direct the order; 110_switch_out (the ball raised, kept in the hand) the recall; 222_pose_03_battlefin the win.
+        //   110_shot_battle is a one-frame still (0.02-0.04 s), not a throw: left out. No actor has a loss: PokeSim borrows
+        //   Scarlet/Violet's (TrainerMotions.Masters). The quick blink is the face clip 310_uv_01 (0.2 s: half, shut, open).
+        static readonly (string clip, string part, int number)[] Parts =
+        {
+            ("idle", "battlewait01_loop", 10010),
+            ("start_battle", "advent01_start", 11001),
+            ("join", "advent01_end", 10031),
+            ("join", "ballthrow01", 10030),
+            ("direct", "order01", 11000),
+            ("switch_out", "ballreturn01_start", 11002),
+            ("222_pose_03_battlefin", "win01_start", 11022),
+        };
+
+        // The parts held after a one-shot clip (its last frame, two frames long): the entrance's pose (its loop), the recall's
+        // (one clip in the game: its loop and its end, so none of another set's recall is worn after it), the win's pose.
+        static readonly (string from, string held, int number)[] HeldParts =
+        {
+            ("advent01_start", "advent01_loop", 11101),
+            ("ballreturn01_start", "ballreturn01_loop", 11102),
+            ("ballreturn01_start", "ballreturn01_end", 11103),
+            ("win01_start", "win01_loop", 11122),
+        };
+
+        // The clip name PokeSim keys a part by: "<actor>_<5 digits>_<part>".
+        public static string ClipName(string actor, int number, string part) => $"{actor}_{number:D5}_{part}";
+
+        // The person's battle set: the skeleton with the clips above renamed to Scarlet/Violet's parts, the held parts
+        // (HeldParts), the quick blink (eye_blink01: a still body, the face's cells), and per clip the bones it moves and its
+        // non-bone channels at 30 fps (the face's cells "uv:", the plain face's eye_close when the face shows the blink's
+        // shut cell, mouth_a from the lower jaw). No loss: PokeSim adds Scarlet/Violet's (TrainerMotions.Masters). Null: no
+        // model, or no battle clip.
+        public static SwshPeople.Set ExportSet(MastersGame game, string actor)
+        {
+            var files = game.Model(actor);
+            if (files.Lmd == null) return null;
+            var data = game.Read(files.Lmd);
+            if (data == null) return null;
+            var lmd = Lmd.Read(data);
+            var result = new SwshPeople.Set();
+            var model = new ModelData { Name = "masters_" + actor };
+            var nodeIndex = BuildNodes(lmd, model, result.Notes);
+            string face = FaceMaterialOf(files, lmd.Meshes.Select(m => m.Material).Where(m => m != null).Distinct());
+            var blink = FaceCells(game, game.FindAnimation(actor, "310_uv_01"));
+            Vector2? shut = blink != null && blink.Values.Length > 0 ? ShutCell(blink) : (Vector2?)null;
+            var clips = new List<AnimationData>();
+            foreach (var (clip, part, number) in Parts)
+            {
+                string seqPath = game.FindAnimation(actor, clip);
+                if (seqPath == null) { result.Notes.Add($"no {clip} ({part})"); continue; }
+                var seq = game.ReadSequence(seqPath);
+                var anim = ReadClip(game, seq.Body, ClipName(actor, number, part), nodeIndex, result.Notes);
+                if (anim == null) continue;
+                anim.Loop = part.EndsWith("_loop", StringComparison.Ordinal);
+                clips.Add(anim);
+                result.Channels[anim.Name] = Channels(anim, face, FaceCells(game, seqPath, seq), shut, model, result.Notes);
+                foreach (var (from, heldPart, heldNumber) in HeldParts)
+                {
+                    if (from != part) continue;
+                    var held = Held(anim, ClipName(actor, heldNumber, heldPart));
+                    clips.Add(held);
+                    result.Channels[held.Name] = LastFrame(result.Channels[anim.Name], held);
+                }
+            }
+            if (clips.Count == 0) return null;
+            if (blink != null && face != null)
+            {
+                var quick = Held(null, ClipName(actor, 82001, "eye_blink01"), model, blink.Duration);
+                clips.Add(quick);
+                result.Channels[quick.Name] = Channels(quick, face, blink, shut, model, result.Notes);
+            }
+            else result.Notes.Add("no face blink (no 310_uv_01 or no face material)");
+            foreach (var clip in clips)
+            {
+                model.Animations.Add(clip);
+                result.Moving[clip.Name] = SwshPeople.Moving(model, clip);
+            }
+            result.Notes.Add($"{clips.Count} clips: {string.Join(", ", clips.Select(c => c.Name.Substring(actor.Length + 7)))}; face {face ?? "none"}{(shut is Vector2 s ? $", shut cell ({s.X:0.##}, {s.Y:0.##})" : "")}");
+            result.Glb = GlbWriter.Write(model, new Dictionary<string, byte[]>(), null, null);
+            return result;
+        }
+
+        // A body clip (an .lmd path as the files write it) as PokeSim's AnimationData, only this skeleton's bones; null: none.
+        static AnimationData ReadClip(MastersGame game, string lmdPath, string name, Dictionary<string, int> nodeIndex, List<string> notes)
+        {
+            var bytes = lmdPath != null ? game.Read(lmdPath) : null;
+            if (bytes == null) { notes.Add($"{name}: {lmdPath ?? "no clip"} not in the files"); return null; }
+            var source = Lmd.Read(bytes).Clips.FirstOrDefault();
+            if (source == null || source.Duration <= 0) { notes.Add($"{name}: {lmdPath} holds no clip"); return null; }
+            float fps = source.Fps > 0 ? source.Fps : 30, toFrames = source.Duration * fps;
+            var anim = new AnimationData { Name = name, FramesPerSecond = fps, FrameCount = Math.Max(2, (int)Math.Round(toFrames) + 1) };
+            foreach (var t in source.Tracks)
+            {
+                if (t.TargetKind != 1 || t.Target == null || !nodeIndex.ContainsKey(t.Target)) continue;
+                var track = new BoneTrackData { Bone = t.Target };
+                if (t.Translation != null) track.Translation = new Keys<Vector3> { Times = Frames(t.Translation, toFrames), Values = Vec3s(t.Translation) };
+                if (t.Scale != null) track.Scale = new Keys<Vector3> { Times = Frames(t.Scale, toFrames), Values = Vec3s(t.Scale) };
+                if (t.Rotation != null) track.Rotation = new Keys<Quaternion> { Times = Frames(t.Rotation, toFrames), Values = Quats(t.Rotation) };
+                anim.Tracks.Add(track);
+            }
+            return anim;
+        }
+
+        // A clip's last frame held (two frames, 1/fps apart), or with no clip the skeleton's rest held for a while (the blink's
+        // still body).
+        static AnimationData Held(AnimationData from, string name, ModelData rest = null, float seconds = 0)
+        {
+            float fps = from?.FramesPerSecond > 0 ? from.FramesPerSecond : 30;
+            int frames = from != null ? 2 : Math.Max(2, (int)Math.Round(seconds * fps) + 1);
+            var times = Enumerable.Range(0, frames).Select(f => (float)f).ToArray();
+            var held = new AnimationData { Name = name, FramesPerSecond = fps, FrameCount = frames, Loop = from != null };
+            if (from != null)
+            {
+                float end = Math.Max(0, from.FrameCount - 1);
+                foreach (var t in from.Tracks)
+                    held.Tracks.Add(new BoneTrackData
+                    {
+                        Bone = t.Bone,
+                        Translation = t.Translation != null ? new Keys<Vector3> { Times = (float[])times.Clone(), Values = times.Select(_ => SampleV(t.Translation, end)).ToArray() } : null,
+                        Scale = t.Scale != null ? new Keys<Vector3> { Times = (float[])times.Clone(), Values = times.Select(_ => SampleV(t.Scale, end)).ToArray() } : null,
+                        Rotation = t.Rotation != null ? new Keys<Quaternion> { Times = (float[])times.Clone(), Values = times.Select(_ => SampleQ(t.Rotation, end)).ToArray() } : null,
+                    });
+            }
+            else if (rest != null)
+            {
+                var hips = rest.Nodes.FirstOrDefault(n => n.Name == "Hips") ?? rest.Nodes[0];
+                held.Tracks.Add(new BoneTrackData
+                {
+                    Bone = hips.Name,
+                    Translation = new Keys<Vector3> { Times = (float[])times.Clone(), Values = times.Select(_ => hips.Translation).ToArray() },
+                    Rotation = new Keys<Quaternion> { Times = (float[])times.Clone(), Values = times.Select(_ => hips.Rotation).ToArray() },
+                    Scale = new Keys<Vector3> { Times = (float[])times.Clone(), Values = times.Select(_ => hips.Scale).ToArray() },
+                });
+            }
+            return held;
+        }
+
+        static Vector3 SampleV(Keys<Vector3> k, float frame)
+        {
+            if (k.Values.Length == 0) return Vector3.Zero;
+            if (frame <= k.Times[0]) return k.Values[0];
+            for (int i = 1; i < k.Times.Length; i++)
+                if (frame <= k.Times[i])
+                {
+                    float span = k.Times[i] - k.Times[i - 1];
+                    return span <= 1e-6f ? k.Values[i] : Vector3.Lerp(k.Values[i - 1], k.Values[i], (frame - k.Times[i - 1]) / span);
+                }
+            return k.Values[k.Values.Length - 1];
+        }
+
+        static Quaternion SampleQ(Keys<Quaternion> k, float frame)
+        {
+            if (k.Values.Length == 0) return Quaternion.Identity;
+            if (frame <= k.Times[0]) return k.Values[0];
+            for (int i = 1; i < k.Times.Length; i++)
+                if (frame <= k.Times[i])
+                {
+                    float span = k.Times[i] - k.Times[i - 1];
+                    return span <= 1e-6f ? k.Values[i] : Quaternion.Slerp(k.Values[i - 1], k.Values[i], (frame - k.Times[i - 1]) / span);
+                }
+            return k.Values[k.Values.Length - 1];
+        }
+
+        // A face clip's cells: normalised key times and the file's (u, v) per key, and the clip's length in seconds.
+        sealed class Cells
+        {
+            public float Duration;
+            public float[] Times = Array.Empty<float>();
+            public Vector2[] Values = Array.Empty<Vector2>();
+        }
+
+        // The face clip an .animseq plays beside its body clip (or the face-only clip's own .lmd: 310_uv_NN), or null.
+        static Cells FaceCells(MastersGame game, string animseqPath, MastersGame.Sequence seq = null)
+        {
+            if (animseqPath == null) return null;
+            seq ??= game.ReadSequence(animseqPath);
+            string path = seq.Face ?? (seq.Body != null && seq.Body.Contains("_310_uv_") ? seq.Body : null);
+            var bytes = path != null ? game.Read(path) : null;
+            if (bytes == null) return null;
+            var clip = Lmd.Read(bytes).Clips.FirstOrDefault();
+            var track = clip?.Tracks.FirstOrDefault(t => t.Target == "uv0");
+            if (track?.Translation == null || clip.Duration <= 0) return null;
+            var c = track.Translation;
+            var cells = new Cells { Duration = clip.Duration, Times = (float[])c.Times.Clone(), Values = new Vector2[c.Count] };
+            for (int i = 0; i < c.Count; i++) cells.Values[i] = new Vector2(c.Values[i * 3], c.Values[i * 3 + 1]);
+            return cells;
+        }
+
+        // The blink's shut cell: the one farthest from the open (first) cell.
+        static Vector2 ShutCell(Cells blink)
+        {
+            var open = blink.Values[0];
+            return blink.Values.OrderByDescending(v => (v - open).LengthSquared()).First();
+        }
+
+        // The cell held at a time (seconds; key to key, never between).
+        static Vector2 CellAt(Cells cells, float seconds)
+        {
+            if (cells.Values.Length == 0) return Vector2.Zero;
+            float u = cells.Duration > 0 ? seconds / cells.Duration : 0;
+            int i = 0;
+            while (i + 1 < cells.Times.Length && cells.Times[i + 1] <= u + 1e-4f) i++;
+            return cells.Values[i];
+        }
+
+        // A clip's channels at 30 fps (SwshPeople.Channels.Fps): the face's cells as Unity's _ST offset (-u, +v), the plain face's
+        // eyes shut on the blink's shut cell, the mouth's opening from the lower jaw's turn (over 2 degrees, full at 17).
+        static SwshPeople.Channels Channels(AnimationData clip, string face, Cells cells, Vector2? shut, ModelData model, List<string> notes)
+        {
+            float fps = clip.FramesPerSecond > 0 ? clip.FramesPerSecond : 30, seconds = clip.FrameCount > 1 ? (clip.FrameCount - 1) / fps : 0;
+            int frames = Math.Max(2, (int)Math.Ceiling(seconds * SwshPeople.Channels.Fps) + 1);
+            var names = new List<string>();
+            var columns = new List<Func<float, float>>(); // seconds -> value
+            if (face != null && cells != null)
+            {
+                names.Add($"uv:{face}@u"); columns.Add(t => -CellAt(cells, t).X);
+                names.Add($"uv:{face}@v"); columns.Add(t => CellAt(cells, t).Y);
+                if (shut is Vector2 s)
+                {
+                    Func<float, float> closed = t => (CellAt(cells, t) - s).LengthSquared() < 1e-4f ? 1 : 0;
+                    names.Add("eye_l:eye_close"); columns.Add(closed);
+                    names.Add("eye_r:eye_close"); columns.Add(closed);
+                }
+            }
+            var jaw = model.Nodes.FirstOrDefault(n => n.Name == "LowerJaw");
+            var jawTrack = clip.Tracks.FirstOrDefault(t => t.Bone == "LowerJaw")?.Rotation;
+            if (jaw != null && jawTrack != null)
+            {
+                names.Add("mouth:mouth_a");
+                columns.Add(t =>
+                {
+                    var q = Quaternion.Normalize(SampleQ(jawTrack, t * fps));
+                    float angle = 2 * (float)Math.Acos(Math.Min(1, Math.Abs(Quaternion.Dot(q, jaw.Rotation)))) * 180 / (float)Math.PI;
+                    return Math.Max(0, Math.Min(1, (angle - 2) / 15));
+                });
+            }
+            var result = new SwshPeople.Channels { Frames = frames, Names = names.ToArray(), Values = new float[frames * names.Count] };
+            for (int f = 0; f < frames; f++)
+            {
+                float t = Math.Min(f / SwshPeople.Channels.Fps, seconds);
+                for (int c = 0; c < names.Count; c++) result.Values[f * names.Count + c] = columns[c](t);
+            }
+            return result;
+        }
+
+        // A held loop's channels: its source's last frame, as long as the loop.
+        static SwshPeople.Channels LastFrame(SwshPeople.Channels from, AnimationData held)
+        {
+            int frames = Math.Max(2, (int)Math.Ceiling((held.FrameCount - 1) / held.FramesPerSecond * SwshPeople.Channels.Fps) + 1);
+            int n = from.Names.Length;
+            var result = new SwshPeople.Channels { Frames = frames, Names = (string[])from.Names.Clone(), Values = new float[frames * n] };
+            if (n > 0 && from.Frames > 0)
+                for (int f = 0; f < frames; f++) Array.Copy(from.Values, (from.Frames - 1) * n, result.Values, f * n, n);
+            return result;
         }
     }
 }

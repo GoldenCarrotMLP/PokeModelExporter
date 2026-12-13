@@ -65,6 +65,26 @@ namespace PokeModelExporter.Masters
 
         public bool Has(string actor) => actor != null && Directory.Exists(Path.Combine(Trainers, actor));
 
+        // Whether the actor has a model to convert (its .lmd in the files): a folder with motions only has none (Cheren's).
+        public bool HasModel(string actor) => Cached(_hasModel, actor, a => Has(a) && Model(a).Lmd is string lmd && Resolve(lmd) != null);
+
+        // Whether the actor has a battle set (MastersPeople.ExportSet): a model, and its idle and join clips in the files (the
+        // NPC-only models, Professor Bellis and the staff, have neither). What a host lists for its players to fetch.
+        public bool HasBattleSet(string actor) => Cached(_hasSet, actor, a => HasModel(a) && ClipInFiles(a, "idle") && ClipInFiles(a, "join"));
+
+        bool ClipInFiles(string actor, string clip) => FindAnimation(actor, clip) is string seq && ReadSequence(seq).Body is string body && Resolve(body) != null;
+
+        readonly Dictionary<string, bool> _hasModel = new Dictionary<string, bool>(StringComparer.Ordinal), _hasSet = new Dictionary<string, bool>(StringComparer.Ordinal);
+
+        static bool Cached(Dictionary<string, bool> cache, string actor, Func<string, bool> find)
+        {
+            if (actor == null) return false;
+            lock (cache) if (cache.TryGetValue(actor, out bool have)) return have;
+            bool found = find(actor);
+            lock (cache) cache[actor] = found;
+            return found;
+        }
+
         // A path as the files write it ("Actors/ch0091_00_shirona/Motions/x.lmd") on disk, or null when it isn't there.
         public string Resolve(string actorPath)
         {
@@ -81,16 +101,19 @@ namespace PokeModelExporter.Masters
             return p != null ? File.ReadAllBytes(p) : null;
         }
 
-        // A data stamp for caches made from these files: the actor folders' count and the newest ActorConfig's date.
+        // A data stamp for caches made from these files: the actor folders' count and the newest ActorConfig's date (read once:
+        // a scan of every actor folder).
         public string Stamp
         {
             get
             {
+                if (_stamp != null) return _stamp;
                 var configs = Directory.Exists(Trainers) ? Directory.GetFiles(Trainers, "ActorConfig.json", SearchOption.AllDirectories) : new string[0];
                 long newest = configs.Length == 0 ? 0 : configs.Max(f => File.GetLastWriteTimeUtc(f).Ticks);
-                return $"{configs.Length}-{newest}";
+                return _stamp = $"{configs.Length}-{newest}";
             }
         }
+        string _stamp;
 
         // ---- ActorConfig.json ----
 
@@ -155,7 +178,9 @@ namespace PokeModelExporter.Masters
             {
                 string s = Clean(raw);
                 if (!s.EndsWith(".lmd", StringComparison.Ordinal)) continue;
-                if (s.EndsWith("_uv.lmd", StringComparison.Ordinal)) seq.Face ??= s;
+                // (a face clip: the body clip's own "<clip>_uv.lmd", or an expression "<actor>_310_uv_03.lmd" the sequence
+                // plays beside its body clip, as 222_pose_03_battlefin does)
+                if (s.EndsWith("_uv.lmd", StringComparison.Ordinal) || Regex.IsMatch(s, "_uv_[0-9]+\\.lmd$")) seq.Face ??= s;
                 else seq.Body ??= s;
             }
             for (int i = 0; i + 1 < strings.Count; i++)
