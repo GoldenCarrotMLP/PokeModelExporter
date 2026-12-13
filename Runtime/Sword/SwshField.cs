@@ -34,7 +34,7 @@ namespace PokeModelExporter.Sword
     // extras (GlbWriter: {"blobs": {texture: {"view", "size", "mips"}}}; each mip's 6 faces in order, rows top first).
     public static class SwshField
     {
-        public const int Version = 8; // bump when the output changes (FxModels' cache stamp for fields; 9 (requested, z87): + the area's time-of-day probes; 8: + the eg_land03 landing camera blob, wave 7 field2; 2: the sky; 3: no metal; 4: unlit glass; 5: glass a quarter; 6: game parameters + probes for PokeSim/SwshField; 7: light presets fel_190 / fel_999 and the landing camera eg_land01 as JSON blobs, wave 7 field)
+        public const int Version = 9; // bump when the output changes (FxModels' cache stamp for fields; 9 (stages1a, 2026-12-13): every area's own light preset from its placement, the areas whose models are named otherwise (ModelFiles), and z87's time-of-day probes (written since z87, requested then); 8: + the eg_land03 landing camera blob, wave 7 field2; 2: the sky; 3: no metal; 4: unlit glass; 5: glass a quarter; 6: game parameters + probes for PokeSim/SwshField; 7: light presets fel_190 / fel_999 and the landing camera eg_land01 as JSON blobs, wave 7 field)
 
         public sealed class Info
         {
@@ -51,6 +51,39 @@ namespace PokeModelExporter.Sword
 
         public static readonly string[] TimeProbeNames = { "morning", "noon", "evening", "night", "late_night" }; // (the light presets' times 00-04)
         public static string ModelPath(string area, int n) => $"field/model/{area}/{area}_{n:D2}.gfbmdl";
+
+        // (v9, stages1a) The area's model files, (name, bytes) in order: <area>_00, _01... as most areas have them; else <area>.gfbmdl
+        // (a_btl09_r0502, a_btl23_t0802, a_btl35_vs01 name theirs so); else the folder's own *_NN files (a_pl0120 and a_wr0201_i0120
+        // hold a_pl0110's and a_wr0201_i0110's models beside their own textures) [files]. read("<folder>/") lists a folder's file
+        // names, one per line (SwshSource.ReadParticle; null where the reader can't). Not read: _monitor01 (the stadiums' screens)
+        // and _90 / _91.
+        public static List<(string Name, byte[] Data)> ModelFiles(Func<string, byte[]> read, string area)
+        {
+            var files = new List<(string, byte[])>();
+            for (int n = 0; n < 10; n++)
+            {
+                var data = read(ModelPath(area, n));
+                if (data == null) { if (n > 0) break; else continue; }
+                files.Add(($"{area}_{n:D2}", data));
+            }
+            if (files.Count > 0) return files;
+            var single = read($"field/model/{area}/{area}.gfbmdl");
+            if (single != null) { files.Add((area, single)); return files; }
+            string list = null;
+            try { var bytes = read($"field/model/{area}/"); list = bytes != null ? System.Text.Encoding.UTF8.GetString(bytes) : null; }
+            catch (Exception) { }
+            if (list == null) return files;
+            foreach (var file in list.Split('\n').Select(x => x.Trim()).OrderBy(x => x, StringComparer.Ordinal))
+            {
+                if (!file.EndsWith(".gfbmdl", StringComparison.OrdinalIgnoreCase)) continue;
+                string name = file.Substring(0, file.Length - 7);
+                int us = name.LastIndexOf('_');
+                if (us < 0 || name.Length - us != 3 || !char.IsDigit(name[us + 1]) || !char.IsDigit(name[us + 2]) || name[us + 1] != '0') continue;
+                var data = read($"field/model/{area}/{file}");
+                if (data != null) files.Add((name, data));
+            }
+            return files;
+        }
         public static string TexturePak(string area) => $"archive/field/area/texture/{area}.gfpak";
         public static string OtherPak(string area) => $"archive/field/area/other/{area}.gfpak";
         public const string SkyPak = "archive/field/resident/skybox.gfpak";
@@ -67,11 +100,8 @@ namespace PokeModelExporter.Sword
             // (COLOR_0: FieldDefaultShader multiplies its result by the vertex colour [code, wave 6]; glTFast and PokeSim/SwshField read it)
             var combined = new ModelData { Name = area, StandardVertexColors = true };
             var parts = new List<(SwshModelReader.Result R, string Name)>();
-            for (int n = 0; n < 10; n++)
+            foreach (var (name, data) in ModelFiles(read, area))
             {
-                var data = read(ModelPath(area, n));
-                if (data == null) { if (n > 0) break; else continue; }
-                string name = $"{area}_{n:D2}";
                 try { parts.Add((SwshModelReader.Read(data, name), name)); }
                 catch (Exception e) { inf.Notes.Add($"{name}: {e.Message}"); }
             }
@@ -79,16 +109,7 @@ namespace PokeModelExporter.Sword
             inf.Models = parts.Count;
 
             // ---- The battle's centre ----
-            var origin = Vector3.Zero;
-            foreach (var (r, _) in parts)
-            {
-                var world = GlbWriter.WorldMatrices(r.Model);
-                int at = r.Model.Nodes.FindIndex(x => x.Name != null && x.Name.StartsWith("ground_logo", StringComparison.Ordinal));
-                if (at >= 0) { origin = world[at].Translation; origin.Y = 0; break; }
-                // (no mark: the area tile's centre, (200, 0, 200) m, where every battle area and stadium checked has its
-                // middle: their boxes centre there, 400 m tiles)
-                if (r.BoxMin.X < 200 && r.BoxMax.X > 200 && r.BoxMin.Z < 200 && r.BoxMax.Z > 200) origin = new Vector3(200, 0, 200);
-            }
+            var origin = Centre(parts.Select(p => p.R).ToList(), out _);
             inf.Origin = origin;
 
             // ---- Meshes: through their bone, one vertex range per material (its own UV transform) ----
@@ -250,9 +271,10 @@ namespace PokeModelExporter.Sword
                 blobs[key] = System.Text.Encoding.UTF8.GetBytes(json);
                 blobMeta[key] = $"\"kind\":\"{kind}\"";
             }
+            // (v9, stages1a) the area's own preset (its placement) where no fitted one is chosen: every battle area has one
             try
             {
-                if (SwshLightPreset.AreaPresets.TryGetValue(area, out int preset))
+                if (SwshLightPreset.AreaPreset(read, area) is int preset)
                     for (int time = 0; time < 5; time++) Json($"light:fel_{preset:D3}_{time:D2}", "light-json", SwshLightPreset.ReadJson(read, preset, time));
                 Json($"light:fel_{SwshLightPreset.Dynamax:D3}_00", "light-json", SwshLightPreset.ReadJson(read, SwshLightPreset.Dynamax, 0));
             }
@@ -287,6 +309,23 @@ namespace PokeModelExporter.Sword
             }
             foreach (var n in inf.Notes) log?.Invoke($"{area}: {n}");
             return GlbWriter.Write(combined, textures, mat => mappings.TryGetValue(mat.Name, out var map) ? map : new MaterialMapping(), null, blobs, blobMeta);
+        }
+
+        // The battle's centre in the area's frame (metres, y 0): the bone of the ground's logo ("ground_logo*", the pitch's centre
+        // mark) when the area has one, else the area tile's centre (200, 0, 200) m when a part's box holds it (every battle area and
+        // stadium checked has its middle there: their boxes centre there, 400 m tiles), else the origin. from: "logo", "tile", "none".
+        public static Vector3 Centre(IReadOnlyList<SwshModelReader.Result> parts, out string from)
+        {
+            var origin = Vector3.Zero;
+            from = "none";
+            foreach (var r in parts)
+            {
+                var world = GlbWriter.WorldMatrices(r.Model);
+                int at = r.Model.Nodes.FindIndex(x => x.Name != null && x.Name.StartsWith("ground_logo", StringComparison.Ordinal));
+                if (at >= 0) { origin = world[at].Translation; origin.Y = 0; from = "logo"; break; }
+                if (r.BoxMin.X < 200 && r.BoxMax.X > 200 && r.BoxMin.Z < 200 && r.BoxMax.Z > 200) { origin = new Vector3(200, 0, 200); from = "tile"; }
+            }
+            return origin;
         }
 
         // A material with its game parameters (the GLB's material extras; PokeSim/SwshField reads them).

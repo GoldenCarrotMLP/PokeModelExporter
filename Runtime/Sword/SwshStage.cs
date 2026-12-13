@@ -24,9 +24,12 @@ namespace PokeModelExporter.Sword
 
         SwshStage(FbTable root) { _root = root; }
 
-        public static SwshStage TryRead(SwshGame game)
+        public static SwshStage TryRead(SwshGame game) => game == null ? null : TryRead(game.Read);
+
+        // (stages1a) The same from any reader of the files under bin/ (SwshStages: the engine's "swsh:" reads).
+        public static SwshStage TryRead(Func<string, byte[]> read)
         {
-            var d = game?.Read("battle/default_placement/battle_default_placement_data.bin");
+            var d = read?.Invoke("battle/default_placement/battle_default_placement_data.bin");
             if (d == null) return null;
             try { var s = new SwshStage(FbTable.Root(d)); s.Pokemon(0, 0, 0); return s; }
             catch (Exception) { return null; }

@@ -16,7 +16,7 @@ namespace PokeModelExporter.Sword
     //                              material overrides: { 0 [ { 0 material, 1 parameter, 3 type (1 colour, 2 float),
     //                              4 { 0 value (vec3 or float) } } ] }
     //   fel_NNN_TT.gfbpfx          the post effects (not read here)
-    // NNN = the preset (the placements' camera areas name theirs: "fel_%03d"; 999 = the Dynamax battle's, asked for by the battle's
+    // NNN = the preset (each area's own placement names its own, Placement; 999 = the Dynamax battle's, asked for by the battle's
     // code by the name "fel_999" [code: 0x8e65188, the hash 0xb3cfe474c704281a = FNV-1a 64 of "fel_999"]); TT = the time of day
     // (00 morning, 01 noon, 02 evening, 03 night, 04 late night: the order of the areas' envtime probe lists; fel_999's five are
     // the same). The names of the entries were found by their hashes (Docs/swsh-vfx-research.md "Wave 7 (field)").
@@ -26,15 +26,49 @@ namespace PokeModelExporter.Sword
     {
         public const string Pak = "archive/field/resident/lightpreset.gfpak";
 
-        // The preset an area's battles take [data: the placement holding the area's door names it; only the Battle Tower read].
+        // The preset an area's battles take, where it was chosen before the areas' own placements were read (stages1a, 2026-12-13):
+        // kept so the fields these looks were fitted on don't change [fit]. The Battle Tower's fel_190 is the one the placement
+        // holding the tower's doors names (a_bt0101 / a_c0301_i0201's zone); a_bt0110's own placement names fel_178 (+ its twin
+        // fel_478): another light set (a blue key light 0.09 / 0.30 / 0.73 x 3.5 where fel_190's is a warm 0.86 / 0.41 / 0.33 x 7),
+        // the same bloom threshold at noon (0.789832, the measured one). The owner decides which the Tower takes.
         public static readonly Dictionary<string, int> AreaPresets = new Dictionary<string, int>
         {
             ["a_bt0110"] = 190, ["a_c0301_i0210"] = 190, ["a_bt0101"] = 190,
             // (wave 7, sigfield: the signature-move footage's areas, by the overworld zone each battle area belongs to [data: the zone's
-            // placement names it; the battle area's own not traced]: Galar Mine a_d0201 fel_009, the Isle of Armor a_wr0201 fel_150)
+            // placement names it]: Galar Mine a_d0201 fel_009, the Isle of Armor a_wr0201 fel_150; their own placements name fel_309 /
+            // fel_308)
             ["a_btl05_d0201"] = 9, ["a_btl53_wr02"] = 150,
         };
         public const int Dynamax = 999;
+
+        // (stages1a) Every area's own placement, archive/field/resident/placement.gfpak/<area>.bin (FlatBuffers; read by layout): root
+        // field 1 the area's name hash (FNV-1a 64), field 2 its light preset ("fel_NNN"), field 3 a second one or "" (the Gym
+        // pitches, Wyndon Stadium and the Battle Tower name 400 + their own: fel_160 / fel_460 ...; what ReadJson takes of the two is
+        // alike at noon in all 11 pairs, at every time in 9 [data]). All 71 battle areas of battle/data_table/background.prmb have one.
+        public const string PlacementPak = "archive/field/resident/placement.gfpak";
+
+        // The area's own presets (Own, Twin; Twin -1 when none), null when the area has no placement.
+        public static (int Own, int Twin)? Placement(Func<string, byte[]> read, string area)
+        {
+            var d = read($"{PlacementPak}/{area}.bin");
+            if (d == null || d.Length < 16) return null;
+            try
+            {
+                var t = FbTable.Root(d);
+                if (t.U64(1) != Gfpak.Hash(area)) return null;
+                int own = Number(t.String(2));
+                return own < 0 ? null : ((int, int)?)(own, Number(t.String(3)));
+            }
+            catch (Exception) { return null; }
+        }
+
+        // The preset a field carries: the fitted choice where there is one, else the area's own (null: none known).
+        public static int? AreaPreset(Func<string, byte[]> read, string area) =>
+            AreaPresets.TryGetValue(area, out int chosen) ? chosen : Placement(read, area)?.Own;
+
+        // "fel_NNN" -> NNN (-1 for anything else).
+        static int Number(string name) =>
+            name != null && name.Length == 7 && name.StartsWith("fel_", StringComparison.Ordinal) && int.TryParse(name.Substring(4), NumberStyles.None, CultureInfo.InvariantCulture, out int n) ? n : -1;
 
         static readonly string[] MaterialFiles = { "_skydome", "_cloud_dense", "_cloud_thin", "_cloud_g" };
 

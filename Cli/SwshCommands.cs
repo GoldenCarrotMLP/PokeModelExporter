@@ -117,6 +117,20 @@ static class SwshCommands
             if (o >= 0) File.WriteAllText(rest[o + 1], SwshSignatures.ToJson(entries, game.Stamp));
             return 0;
         }
+        if (rest[0] == "swsh-stages") // swsh-stages <sword-shield folder> [--out <file.json>]: the battle areas as a stage list (SwshStages): a line each, then the JSON
+        {
+            using var source = SwshSource.TryOpen(rest[1], oodlePath) ?? throw new InvalidOperationException("no Sword/Shield files in " + rest[1]);
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            var stages = SwshStages.Build(source.ReadParticle, Console.WriteLine) ?? throw new InvalidOperationException("no " + SwshStages.Background);
+            string F(float v) => v.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+            foreach (var s in stages)
+                Console.WriteLine($"{s.Id}\t{s.Area}\t{s.Ground}\t{(s.Drawable ? "drawn" : "phase 2")}\tfel_{s.Preset:D3} ({s.PresetFrom}{(s.GamePreset >= 0 && s.GamePreset != s.Preset ? $"; own fel_{s.GamePreset:D3}" : "")})\t{s.Name ?? "-"}\t" +
+                    $"centre {s.CentreFrom} ({F(s.Centre.X)}, {F(s.Centre.Y)}, {F(s.Centre.Z)}) turn {F(s.Turn)}\t{string.Join(", ", s.Models)}\t{string.Join("; ", s.Issues.Select(i => i.Kind + (i.Place != null ? " " + i.Place : "") + (i.Metres != 0 ? " " + F(i.Metres) + " m" : "")))}");
+            Console.WriteLine($"{stages.Count} areas, {stages.Count(s => s.Drawable)} drawn today, {stages.Count(s => s.Issues.Count == 0)} without issues, {watch.ElapsedMilliseconds} ms");
+            int o = rest.IndexOf("--out");
+            if (o >= 0) File.WriteAllText(rest[o + 1], SwshStages.ToJson(stages, source.Game.Stamp));
+            return 0;
+        }
         if (rest[0] == "swsh-stage") // swsh-stage <sword-shield folder> [dex[:form]...]: the battle's default placements and waiting camera (SwshStage), then each species' size class and heights
         {
             using var game = SwshGame.TryOpen(rest[1], oodlePath) ?? throw new InvalidOperationException("no Sword/Shield files in " + rest[1]);
