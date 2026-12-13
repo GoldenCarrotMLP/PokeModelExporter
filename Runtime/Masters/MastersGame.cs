@@ -259,6 +259,10 @@ namespace PokeModelExporter.Masters
         {
             public string Name, Shader;
             public readonly SortedDictionary<int, string> Textures = new SortedDictionary<int, string>();
+            // (mtr8) The material's render state as the game draws it (its FlexBuffer's render-state list, mtr8 reading:
+            // [.., 6] cull on, [.., 7] the face culled, 2 = back; constant over all 2,377 of the owner's materials, so the
+            // game culls back faces everywhere): whether back faces are culled; null when the list isn't there.
+            public bool? CullBack;
         }
 
         public MaterialFile ReadMaterial(string materialPath)
@@ -278,6 +282,14 @@ namespace PokeModelExporter.Masters
                     if (tex.EndsWith(".ktx", StringComparison.Ordinal)) mat.Textures[int.Parse(slot.Groups[1].Value)] = tex;
                 }
             }
+            try
+            {
+                // (the tree's own lists: the uniforms' list, then the render state, the one of over 20 values)
+                var tree = Formats.FlexBuffer.List(Formats.FlexBuffer.At(Formats.FlexBuffer.At(Formats.FlexBuffer.Read(data), 0), 2));
+                var state = tree?.OfType<List<object>>().FirstOrDefault(l => l.Count > 20);
+                if (state != null) mat.CullBack = Formats.FlexBuffer.Flag(state[6]) && Formats.FlexBuffer.Integer(state[7]) == 2;
+            }
+            catch (Exception) { }
             return mat;
         }
 

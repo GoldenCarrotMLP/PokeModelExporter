@@ -27,7 +27,8 @@ namespace PokeModelExporter.Masters
     //     the light mask (u_texture1, "_ao"), the matcap (u_texture2, "_rf") and a rim mask (u_texture3) as extra maps for
     //     that shader; the program family (toon, unlit, blended) as the material's shader name; the shadow tint
     //     (u_constantColor0) and the overall tint (u_constantColor5) as colours, the outline's weight and id and the bloom as
-    //     floats, read from the .material's value records. Double-sided: hair and fur cards face both ways in the game.
+    //     floats, read from the .material's value records. One-sided where the game culls back faces (mtr8: every material's
+    //     render state says so; a lining is its own surface facing inward, Lance's G_cloak_ura).
     //   - Motions: a clip's tracks are local scale / rotation / translation on normalised times (0 to 1 of the duration);
     //     written at the clip's frame rate (frames = time x duration x fps). The camera clips are not written.
     //   - The face (mtr3): the .figure's face material shows one cell of a 4 x 4 atlas; the mesh's UVs cover the first, the
@@ -38,7 +39,7 @@ namespace PokeModelExporter.Masters
     public static class MastersPeople
     {
         // The output's version (PokeSim's MastersTrainerBodies / TrainerMotions stamps): bump when either export changes.
-        public const int Version = 4; // (2, mtr3: the face material's FaceST extras; ExportSet. 3, mtr4: the springs, "mastersDynamics". 4, mtr6: PokeSim's own springs fitted to the clips, "mastersOwnSprings")
+        public const int Version = 5; // (5, mtr8: the materials' own back-face culling. 2, mtr3: the face material's FaceST extras; ExportSet. 3, mtr4: the springs, "mastersDynamics". 4, mtr6: PokeSim's own springs fitted to the clips, "mastersOwnSprings")
 
         public sealed class Body
         {
@@ -65,6 +66,7 @@ namespace PokeModelExporter.Masters
             var textures = new Dictionary<string, byte[]>(StringComparer.Ordinal);
             var mappings = new Dictionary<string, MaterialMapping>(StringComparer.Ordinal);
             BuildMaterials(game, files, materialsUsed, model, textures, mappings, body.Notes);
+            KeepOneLayersTwoSided(lmd, model, mappings, FaceMaterialOf(files, materialsUsed), body.Notes);
 
             // (mtr4) the outfit's hair and cloth springs and their collision shapes (.deform: MastersDynamics), for the game's
             // solver, in the root's extras "mastersDynamics" (the cooked body keeps the GLB's JSON, so clients get them too)
@@ -216,6 +218,98 @@ namespace PokeModelExporter.Masters
             return used;
         }
 
+        // (mtr8) The game culls back faces on every material; a surface it shows from both sides carries its other side as
+        // geometry: a lining (Lance's G_cloak_ura under G_cloak) or both windings in one mesh. Those meshes are drawn one-sided
+        // as the game draws them (double-sided, a surface and its lining fought for the same pixels). A mesh with no other
+        // side at all (a one-layer skirt, scarf or jacket: 13 outfits of the owner's) keeps both sides, as before: our camera
+        // goes where the game's doesn't, and one-sided it would show holes. Decided by geometry: another vertex within 1 mm
+        // with an opposite normal (dot < -0.5) for at least 30 % of the mesh's vertices (and 8). Such a mesh's material, when
+        // the game culls it, is given to it as a double-sided copy ("<name>_2s"); the face material is never copied (its
+        // cells are found by name).
+        public const float LayerDistance = 0.001f, LayerShare = 0.3f;
+
+        static void KeepOneLayersTwoSided(Lmd lmd, ModelData model, Dictionary<string, MaterialMapping> mappings, string face, List<string> notes)
+        {
+            var meshes = lmd.Meshes.Where(m => m.Positions != null && m.Indices != null).ToList();
+            if (meshes.Count != model.Meshes.Count) return; // (BuildMeshes keeps exactly these, in order)
+            var layered = OtherSide(meshes);
+            int copies = 0, oneSided = 0;
+            for (int i = 0; i < model.Meshes.Count; i++)
+                foreach (var sub in model.Meshes[i].SubMeshes)
+                {
+                    string m = sub.Material;
+                    if (m == null || !mappings.TryGetValue(m, out var map) || map.DoubleSided) continue;
+                    if (layered[i] || m == face) { oneSided++; continue; }
+                    string copy = m + "_2s";
+                    if (!mappings.ContainsKey(copy))
+                    {
+                        var src = model.Materials.First(x => x.Name == m);
+                        model.Materials.Add(new MaterialData
+                        {
+                            Name = copy, Shader = src.Shader, AlphaType = src.AlphaType,
+                            Textures = new Dictionary<string, string>(src.Textures), Floats = new Dictionary<string, float>(src.Floats),
+                            Colors = new Dictionary<string, Vector4>(src.Colors), ShaderOptions = new Dictionary<string, string>(src.ShaderOptions),
+                            Wraps = new Dictionary<string, (uint U, uint V)>(src.Wraps), Ints = new Dictionary<string, int>(src.Ints),
+                        });
+                        var two = new MaterialMapping
+                        {
+                            BaseColorTexture = map.BaseColorTexture, NormalTexture = map.NormalTexture, EmissiveTexture = map.EmissiveTexture,
+                            MetallicRoughnessTexture = map.MetallicRoughnessTexture, OcclusionTexture = map.OcclusionTexture,
+                            Roughness = map.Roughness, Metallic = map.Metallic, BaseColorFactor = map.BaseColorFactor,
+                            AlphaBlend = map.AlphaBlend, DoubleSided = true, Unlit = map.Unlit, AlphaCutoff = map.AlphaCutoff,
+                        };
+                        foreach (var kv in map.Maps) two.Maps[kv.Key] = kv.Value;
+                        mappings[copy] = two;
+                        copies++;
+                    }
+                    sub.Material = copy;
+                }
+            notes.Add($"culling: {oneSided} mesh parts one-sided as the game draws them (their other side is geometry), {model.Meshes.Count(x => x.SubMeshes.Any(s => s.Material != null && s.Material.EndsWith("_2s", StringComparison.Ordinal)))} kept double-sided ({copies} material copies)");
+        }
+
+        // Per mesh: whether its other side is geometry (another vertex, in it or another mesh, within LayerDistance with an
+        // opposite normal, for LayerShare of its vertices).
+        public static bool[] OtherSide(List<Lmd.Mesh> meshes)
+        {
+            float cell = LayerDistance * 2;
+            var grid = new Dictionary<(int, int, int), List<(int mesh, int vertex)>>();
+            (int, int, int) Key(Vector3 p) => ((int)Math.Floor(p.X / cell), (int)Math.Floor(p.Y / cell), (int)Math.Floor(p.Z / cell));
+            for (int m = 0; m < meshes.Count; m++)
+                for (int v = 0; v < meshes[m].Positions.Length; v++)
+                {
+                    var k = Key(meshes[m].Positions[v]);
+                    if (!grid.TryGetValue(k, out var l)) grid[k] = l = new List<(int, int)>();
+                    l.Add((m, v));
+                }
+            var result = new bool[meshes.Count];
+            for (int m = 0; m < meshes.Count; m++)
+            {
+                var me = meshes[m];
+                if (me.Normals == null) continue;
+                int hit = 0;
+                for (int v = 0; v < me.Positions.Length; v++)
+                {
+                    var p = me.Positions[v];
+                    var (x, y, z) = Key(p);
+                    bool found = false;
+                    for (int dx = -1; dx <= 1 && !found; dx++)
+                        for (int dy = -1; dy <= 1 && !found; dy++)
+                            for (int dz = -1; dz <= 1 && !found; dz++)
+                                if (grid.TryGetValue((x + dx, y + dy, z + dz), out var l))
+                                    foreach (var (om, ov) in l)
+                                    {
+                                        if (om == m && ov == v) continue;
+                                        var other = meshes[om];
+                                        if (other.Normals == null || (other.Positions[ov] - p).Length() >= LayerDistance) continue;
+                                        if (Vector3.Dot(other.Normals[ov], me.Normals[v]) < -0.5f) { found = true; break; }
+                                    }
+                    if (found) hit++;
+                }
+                result[m] = hit >= 8 && hit >= LayerShare * me.Positions.Length;
+            }
+            return result;
+        }
+
         static float MaxDifference(Matrix4x4 a, Matrix4x4 b)
         {
             float d = 0;
@@ -287,7 +381,7 @@ namespace PokeModelExporter.Masters
                 string path = MaterialPath(name);
                 var file = path != null ? game.ReadMaterial(path) : null;
                 var data = new MaterialData { Name = name };
-                var map = new MaterialMapping { DoubleSided = true };
+                var map = new MaterialMapping { DoubleSided = true }; // (no .material: as before; with one, its own cull below)
                 if (file == null)
                 {
                     notes.Add($"material {name}: no .material file (drawn white)");
@@ -295,7 +389,11 @@ namespace PokeModelExporter.Masters
                     mappings[name] = map;
                     continue;
                 }
-                bool blends = file.Shader != null && game.ShaderBlends(file.Shader);
+                // (mtr8) the game culls back faces (the material's render state: MastersGame.MaterialFile.CullBack): one side
+                // only, as the game draws it. Double-sided everywhere, Lance's cloak and its lining (G_cloak / G_cloak_ura, one
+                // surface twice with opposite faces) fought for the same pixels in every render.
+                map.DoubleSided = file.CullBack != true;
+                                bool blends = file.Shader != null && game.ShaderBlends(file.Shader);
                 bool unlit = file.Shader != null && game.ShaderUnlit(file.Shader);
                 data.Shader = blends ? "MastersBlend" : unlit ? "MastersUnlit" : "MastersToon";
                 data.AlphaType = blends ? "Blend" : "Opaque";

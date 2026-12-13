@@ -133,6 +133,58 @@ static class MastersCommands
                 }
                 return 0;
             }
+            case "masters-layers":
+            {
+                // (mtr8) per model: coincident layer pairs (two meshes sharing places within 1 mm with opposite normals: an
+                // outer surface and its lining) and cloth meshes with no such partner (one layer: seen from behind, culled)
+                var game = Open(plain[1]);
+                var actors = rest.Contains("--all") ? game.Actors().Where(game.HasModel).ToList() : new List<string> { plain[2] };
+                string[] cloth = { "skirt", "cloak", "cape", "mantle", "coat", "cloth", "dress", "scarf", "stole", "jacket" };
+                int withPairs = 0, models = 0, single = 0;
+                foreach (var actor in actors)
+                {
+                    try
+                    {
+                        var lmd = Lmd.Read(game.Read(game.Model(actor).Lmd));
+                        models++;
+                        var meshes = lmd.Meshes.Where(m => m.Positions != null && m.Normals != null).ToList();
+                        var pairs = new List<string>();
+                        var paired = new HashSet<string>();
+                        for (int a = 0; a < meshes.Count; a++)
+                            for (int b = 0; b < meshes.Count; b++)
+                            {
+                                if (a != b && meshes[a].Positions.Length > meshes[b].Positions.Length || (meshes[a].Positions.Length == meshes[b].Positions.Length && a > b)) continue;
+                                var grid = new Dictionary<(int, int, int), List<int>>();
+                                var B = meshes[b];
+                                for (int i = 0; i < B.Positions.Length; i++)
+                                {
+                                    var k = ((int)Math.Floor(B.Positions[i].X * 500), (int)Math.Floor(B.Positions[i].Y * 500), (int)Math.Floor(B.Positions[i].Z * 500));
+                                    if (!grid.TryGetValue(k, out var l)) grid[k] = l = new List<int>(); l.Add(i);
+                                }
+                                var A = meshes[a];
+                                int hit = 0;
+                                for (int i = 0; i < A.Positions.Length; i++)
+                                {
+                                    var p = A.Positions[i];
+                                    bool found = false;
+                                    for (int dx = -1; dx <= 1 && !found; dx++) for (int dy = -1; dy <= 1 && !found; dy++) for (int dz = -1; dz <= 1 && !found; dz++)
+                                        if (grid.TryGetValue(((int)Math.Floor(p.X * 500) + dx, (int)Math.Floor(p.Y * 500) + dy, (int)Math.Floor(p.Z * 500) + dz), out var l))
+                                            foreach (int j in l)
+                                                if ((a != b || j != i) && (B.Positions[j] - p).Length() < 0.001f && System.Numerics.Vector3.Dot(B.Normals[j], A.Normals[i]) < -0.5f) { found = true; break; }
+                                    if (found) hit++;
+                                }
+                                if (hit >= 0.3 * A.Positions.Length && hit >= 8) { pairs.Add(a == b ? $"{A.Node} (both sides in one mesh) {hit}/{A.Positions.Length}" : $"{A.Node}+{B.Node} {hit}/{A.Positions.Length}"); paired.Add(A.Node); paired.Add(B.Node); }
+                            }
+                        var singles = meshes.Select(m => m.Node).Distinct().Where(n => cloth.Any(w => n.ToLowerInvariant().Contains(w)) && !paired.Contains(n)).ToList();
+                        if (pairs.Count > 0) withPairs++;
+                        single += singles.Count;
+                        if (pairs.Count > 0 || singles.Count > 0) Console.WriteLine($"{actor}	pairs: {string.Join(", ", pairs)}	one-layer cloth: {string.Join(", ", singles)}");
+                    }
+                    catch (Exception e) { Console.WriteLine($"{actor}	FAILED {e.Message}"); }
+                }
+                Console.WriteLine($"{models} models: {withPairs} with coincident layer pairs; {single} one-layer cloth meshes");
+                return 0;
+            }
             case "masters-lmd":
             {
                 var lmd = Lmd.Read(File.ReadAllBytes(plain[1]));
