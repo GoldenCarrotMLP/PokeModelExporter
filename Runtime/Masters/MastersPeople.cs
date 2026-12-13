@@ -1,0 +1,389 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Numerics;
+using PokeModelExporter.Export;
+using PokeModelExporter.Formats;
+using PokeModelExporter.Model;
+
+namespace PokeModelExporter.Masters
+{
+    // Pokemon Masters EX's trainers as GLB (mtr1 2026-12-13, Docs/masters-research.md phase 1): an actor's body (skeleton,
+    // skin, meshes, materials with their ETC2 textures decoded to PNG) and, when asked, some of its motions as glTF
+    // animations (the idle and the join for the model viewer). Our own code from our own reading of the files (Lmd,
+    // MastersGame); no other tool's code.
+    //   - One rig for every actor: <actor> > Origin > Hips (the pelvis: the legs and Spine0 hang on it) > Spine0 > Spine1 >
+    //     Neck > Head; L/RShoulder > Arm > ForeArm > Hand > Finger A-E 0-2 (A the thumb), L/R EffBall (the ball's locator);
+    //     Thigh > Leg > Foot > Toe; the mouth's, hair's and cloth's bones; the mesh nodes G_*. Resting in a T-pose, Y up,
+    //     facing +Z, in metres: glTF's axes, nothing converted.
+    //   - Bones carry their local bind transform; the meshes' inverse bind matrices are the inverse of the bones' world on
+    //     nearly every model (within 0.003), so GlbWriter's own from the nodes' rest are the file's. Where a model was bound
+    //     in another pose (Elesa's ch0106_40, ch0067_00, N's ch0089_40), the file's are kept (ModelData.BindWorld).
+    //   - Every mesh entry is one (node, material) pair: one MeshData each, its joints moved from its palette to the skin's.
+    //   - Materials (the plain lit look until the toon shader, phase 2): the colour texture (u_texture0) as the base colour,
+    //     the light mask (u_texture1, "_ao"), the matcap (u_texture2, "_rf") and a rim mask (u_texture3) as extra maps for
+    //     that shader; the program family (toon, unlit, blended) as the material's shader name; the shadow tint
+    //     (u_constantColor0) and the overall tint (u_constantColor5) as colours, the outline's weight and id and the bloom as
+    //     floats, read from the .material's value records. Double-sided: hair and fur cards face both ways in the game.
+    //   - Motions: a clip's tracks are local scale / rotation / translation on normalised times (0 to 1 of the duration);
+    //     written at the clip's frame rate (frames = time x duration x fps). The face clips (_uv.lmd) and the camera clips
+    //     are not written yet.
+    public static class MastersPeople
+    {
+        // The output's version (PokeSim's caches, later): bump when the export changes.
+        public const int Version = 1;
+
+        public sealed class Body
+        {
+            public byte[] Glb;
+            public readonly List<string> Notes = new List<string>();
+        }
+
+        // The actor's body as a GLB, with the given motions on it (clip names as MastersGame.FindAnimation takes them: "idle",
+        // "join", "start_battle", or an animation id). Throws when the actor has no model.
+        public static Body ExportBody(MastersGame game, string actor, IEnumerable<string> clips = null)
+        {
+            var body = new Body();
+            var clock = Stopwatch.StartNew();
+            var files = game.Model(actor);
+            if (files.Lmd == null) throw new InvalidOperationException($"{actor} has no model (no .lmd, no .model naming one)");
+            var lmdBytes = game.Read(files.Lmd) ?? throw new InvalidOperationException($"{actor}: {files.Lmd} is not in the files");
+            var lmd = Lmd.Read(lmdBytes);
+            body.Notes.AddRange(lmd.Notes);
+            if (files.Lmd.IndexOf("/" + actor + "/", StringComparison.Ordinal) < 0) body.Notes.Add($"mesh from {files.Lmd} (the base outfit's)");
+
+            var model = new ModelData { Name = "masters_" + actor };
+            var nodeIndex = BuildNodes(lmd, model, body.Notes);
+            var materialsUsed = BuildMeshes(lmd, model, nodeIndex, body.Notes);
+            var textures = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+            var mappings = new Dictionary<string, MaterialMapping>(StringComparer.Ordinal);
+            BuildMaterials(game, files, materialsUsed, model, textures, mappings, body.Notes);
+
+            if (clips != null)
+                foreach (var clip in clips)
+                {
+                    var anim = ReadMotion(game, actor, clip, nodeIndex, body.Notes);
+                    if (anim != null) model.Animations.Add(anim);
+                }
+
+            body.Glb = GlbWriter.Write(model, textures, m => mappings.TryGetValue(m.Name, out var map) ? map : MaterialMapping.Default(m));
+            int tris = model.Meshes.Sum(m => m.SubMeshes.Sum(s => s.Indices.Length / 3)), verts = model.Meshes.Sum(m => m.Positions.Length);
+            body.Notes.Insert(0, $"{actor}: {model.Nodes.Count} nodes, {model.Meshes.Count} meshes ({verts} vertices, {tris} triangles), " +
+                $"{model.Materials.Count} materials, {textures.Count} textures, {model.Animations.Count} motions; {body.Glb.Length / 1024} KB in {clock.ElapsedMilliseconds} ms");
+            return body;
+        }
+
+        // ---- skeleton ----
+
+        static Dictionary<string, int> BuildNodes(Lmd lmd, ModelData model, List<string> notes)
+        {
+            var index = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (var b in lmd.Bones)
+            {
+                if (index.ContainsKey(b.Name)) { notes.Add($"bone {b.Name} twice: the first kept"); continue; }
+                var node = new NodeData { Name = b.Name };
+                if (Matrix4x4.Decompose(b.Local, out var scale, out var rotation, out var translation))
+                {
+                    node.Translation = translation;
+                    node.Rotation = Quaternion.Normalize(rotation);
+                    node.Scale = scale;
+                }
+                else
+                {
+                    node.Translation = b.Local.Translation;
+                    notes.Add($"bone {b.Name}: its matrix doesn't decompose (translation kept)");
+                }
+                index[b.Name] = model.Nodes.Count;
+                model.Nodes.Add(node);
+            }
+            for (int i = 0; i < lmd.Bones.Count; i++)
+            {
+                var b = lmd.Bones[i];
+                if (!index.TryGetValue(b.Name, out int me) || me != model.Nodes.FindIndex(n => n.Name == b.Name)) continue;
+                if (!string.IsNullOrEmpty(b.Parent))
+                {
+                    if (index.TryGetValue(b.Parent, out int parent) && parent != me) model.Nodes[me].Parent = parent;
+                    else notes.Add($"bone {b.Name}: parent {b.Parent} not in the skeleton");
+                }
+            }
+            return index;
+        }
+
+        // ---- meshes ----
+
+        static HashSet<string> BuildMeshes(Lmd lmd, ModelData model, Dictionary<string, int> nodeIndex, List<string> notes)
+        {
+            var used = new HashSet<string>(StringComparer.Ordinal);
+            var world = lmd.BindWorld();
+            float worstBind = 0, worstMeshes = 0;
+            // The file's bind (the inverse of its inverse bind matrices) per joint node: the first mesh's.
+            var fileBind = new Dictionary<int, Matrix4x4>();
+            foreach (var m in lmd.Meshes)
+            {
+                if (m.Positions == null || m.Indices == null) { notes.Add($"mesh {m.Id}: no positions or indices, left out"); continue; }
+                int n = m.Positions.Length;
+                var mesh = new MeshData
+                {
+                    Name = (m.Id ?? m.Node).Replace('`', ' '),
+                    Positions = m.Positions,
+                    Normals = m.Normals,
+                };
+                foreach (var uv in m.Uvs) mesh.TexCoords.Add(uv);
+                // The palette's bones as skin joints (a joint's number is its node's).
+                var paletteNode = new int[m.Palette.Length];
+                for (int p = 0; p < m.Palette.Length; p++)
+                {
+                    if (!nodeIndex.TryGetValue(m.Palette[p], out int node)) { notes.Add($"mesh {m.Id}: joint {m.Palette[p]} not in the skeleton"); node = 0; }
+                    paletteNode[p] = node;
+                    model.Nodes[node].SkinIndex = node;
+                    if (p < m.InverseBind.Length && Matrix4x4.Invert(m.InverseBind[p], out var bind))
+                    {
+                        if (fileBind.TryGetValue(node, out var had)) worstMeshes = Math.Max(worstMeshes, MaxDifference(had, bind));
+                        else fileBind[node] = bind;
+                        if (world.TryGetValue(m.Palette[p], out var w)) worstBind = Math.Max(worstBind, MaxDifference(m.InverseBind[p] * w, Matrix4x4.Identity));
+                    }
+                }
+                if (m.Joints != null && m.Weights != null && paletteNode.Length > 0)
+                {
+                    mesh.Joints = new int[n * 4];
+                    mesh.Weights = new float[n * 4];
+                    for (int v = 0; v < n; v++)
+                    {
+                        float sum = 0;
+                        for (int k = 0; k < 4; k++) sum += Math.Max(0, m.Weights[v * 4 + k]);
+                        for (int k = 0; k < 4; k++)
+                        {
+                            int p = m.Joints[v * 4 + k];
+                            float wgt = Math.Max(0, m.Weights[v * 4 + k]);
+                            mesh.Joints[v * 4 + k] = paletteNode[p < paletteNode.Length ? p : 0];
+                            mesh.Weights[v * 4 + k] = sum > 1e-6f ? wgt / sum : k == 0 ? 1 : 0;
+                        }
+                    }
+                }
+                mesh.SubMeshes.Add(new SubMeshData { Material = m.Material, Indices = m.Indices });
+                if (m.Material != null) used.Add(m.Material);
+                model.Meshes.Add(mesh);
+            }
+            // Where the meshes were bound in another pose than the skeleton's rest (Elesa's ch0106_40 by up to 1.6, Lear's
+            // retainer ch0067_00 0.8, N's ch0089_40 0.07; the rest of the 442 models within 0.003), the GLB takes the file's
+            // bind (ModelData.BindWorld: GlbWriter's inverse bind matrices from it), so the clips pose the meshes as the game
+            // does; joints no mesh binds keep the skeleton's world.
+            if (worstBind > 1e-3f)
+            {
+                var bindWorld = new Matrix4x4[model.Nodes.Count];
+                for (int i = 0; i < bindWorld.Length; i++)
+                    bindWorld[i] = fileBind.TryGetValue(i, out var b) ? b : world.TryGetValue(model.Nodes[i].Name, out var w) ? w : Matrix4x4.Identity;
+                model.BindWorld = bindWorld;
+                notes.Add($"meshes bound off the skeleton's rest by up to {worstBind:0.0000}: the file's inverse bind matrices kept");
+            }
+            if (worstMeshes > 1e-3f) notes.Add($"meshes disagree on a joint's bind by up to {worstMeshes:0.0000} (the first mesh's kept)");
+            return used;
+        }
+
+        static float MaxDifference(Matrix4x4 a, Matrix4x4 b)
+        {
+            float d = 0;
+            for (int r = 0; r < 4; r++)
+                for (int c = 0; c < 4; c++)
+                    d = Math.Max(d, Math.Abs(Element(a, r, c) - Element(b, r, c)));
+            return d;
+        }
+
+        static float Element(Matrix4x4 m, int r, int c) => r switch
+        {
+            0 => c == 0 ? m.M11 : c == 1 ? m.M12 : c == 2 ? m.M13 : m.M14,
+            1 => c == 0 ? m.M21 : c == 1 ? m.M22 : c == 2 ? m.M23 : m.M24,
+            2 => c == 0 ? m.M31 : c == 1 ? m.M32 : c == 2 ? m.M33 : m.M34,
+            _ => c == 0 ? m.M41 : c == 1 ? m.M42 : c == 2 ? m.M43 : m.M44,
+        };
+
+        // ---- materials ----
+
+        // The extra maps' names in the GLB's material extras (for the toon shader to come).
+        public const string LightMaskMap = "MastersLightMask", MatcapMap = "MastersMatcap", RimMaskMap = "MastersRimMask";
+
+        static void BuildMaterials(MastersGame game, MastersGame.ModelFiles files, HashSet<string> used, ModelData model,
+            Dictionary<string, byte[]> textures, Dictionary<string, MaterialMapping> mappings, List<string> notes)
+        {
+            var decoded = new Dictionary<string, string>(StringComparer.Ordinal); // ktx path -> texture name (each decoded once)
+            string Texture(string ktxPath)
+            {
+                if (ktxPath == null) return null;
+                if (decoded.TryGetValue(ktxPath, out var known)) return known;
+                string name = Path.GetFileNameWithoutExtension(ktxPath);
+                var data = game.Read(ktxPath);
+                if (data == null) { notes.Add($"texture {ktxPath} not in the files"); decoded[ktxPath] = null; return null; }
+                try
+                {
+                    var ktx = Ktx.Read(data);
+                    textures[name] = Png.Encode(ktx.DecodeRgba(), ktx.Width, ktx.Height);
+                    notes.Add($"texture {name}: {ktx.FormatName}, {ktx.Width} x {ktx.Height}");
+                }
+                catch (Exception e) { notes.Add($"texture {name}: {e.Message}"); name = null; }
+                decoded[ktxPath] = name;
+                return name;
+            }
+
+            // (an EX folder names its own material files after itself while its mesh, the base's or a copy of it, names the
+            // base's: the mesh's "M_ch0000_40_red_body" is ch0000_40_red_01's "M_ch0000_40_red_01_body", the copy in
+            // ch0021_00_green_02 names "M_ch0021_00_green_body" for its "M_ch0021_00_green_02_body")
+            string meshOwner = files.Lmd.Split('/').Skip(1).FirstOrDefault(), actor = files.Materials.Select(p => p.Split('/').Skip(1).FirstOrDefault()).FirstOrDefault();
+            string baseId = actor != null ? System.Text.RegularExpressions.Regex.Replace(actor, "_0[0-9]$", "") : null;
+            string MaterialPath(string name)
+            {
+                var candidates = new List<string> { name };
+                if (meshOwner != null && actor != null && meshOwner != actor) candidates.Add(name.Replace(meshOwner, actor));
+                if (baseId != null && baseId != actor && name.Contains(baseId) && !name.Contains(actor)) candidates.Add(name.Replace(baseId, actor));
+                foreach (var c in candidates)
+                {
+                    string hit = files.Materials.FirstOrDefault(p => Path.GetFileNameWithoutExtension(p) == c);
+                    if (hit != null) return hit;
+                }
+                // (last: the names without their actor ids, when only one file fits: ch0092_81_iris's copy of the _80 mesh
+                // names "M_ch0092_80_iris_body" for its "M_ch0092_81_iris_body")
+                string key = WithoutActor(name);
+                var same = files.Materials.Where(p => WithoutActor(Path.GetFileNameWithoutExtension(p)) == key).ToList();
+                return same.Count == 1 ? same[0] : null;
+            }
+
+            foreach (string name in used.OrderBy(n => n, StringComparer.Ordinal))
+            {
+                string path = MaterialPath(name);
+                var file = path != null ? game.ReadMaterial(path) : null;
+                var data = new MaterialData { Name = name };
+                var map = new MaterialMapping { DoubleSided = true };
+                if (file == null)
+                {
+                    notes.Add($"material {name}: no .material file (drawn white)");
+                    model.Materials.Add(data);
+                    mappings[name] = map;
+                    continue;
+                }
+                bool blends = file.Shader != null && game.ShaderBlends(file.Shader);
+                bool unlit = file.Shader != null && game.ShaderUnlit(file.Shader);
+                data.Shader = blends ? "MastersBlend" : unlit ? "MastersUnlit" : "MastersToon";
+                data.AlphaType = blends ? "Blend" : "Opaque";
+                file.Textures.TryGetValue(0, out var colour);
+                file.Textures.TryGetValue(1, out var light);
+                file.Textures.TryGetValue(2, out var matcap);
+                file.Textures.TryGetValue(3, out var rim);
+                string co = Texture(colour), ao = Texture(light), rf = Texture(matcap), rm = Texture(rim);
+                if (co != null) data.Textures["BaseColorMap"] = co;
+                if (ao != null) { data.Textures[LightMaskMap] = ao; map.Maps[LightMaskMap] = ao; }
+                if (rf != null) { data.Textures[MatcapMap] = rf; map.Maps[MatcapMap] = rf; }
+                if (rm != null) { data.Textures[RimMaskMap] = rm; map.Maps[RimMaskMap] = rm; }
+                map.BaseColorTexture = co;
+                map.AlphaBlend = blends;
+                map.Roughness = 1;
+                foreach (var kv in MaterialValues(game.Read(path), notes, name))
+                {
+                    if (kv.Value.Length == 4) data.Colors[kv.Key] = new Vector4(kv.Value[0], kv.Value[1], kv.Value[2], kv.Value[3]);
+                    else if (kv.Value.Length == 1) data.Floats[kv.Key] = kv.Value[0];
+                }
+                if (files.FaceMaterial == name) data.ShaderOptions["Face"] = "uv0";
+                model.Materials.Add(data);
+                mappings[name] = map;
+            }
+        }
+
+        // A material name without its actor id: "M_ch0092_80_iris_body" -> "M_body", "M_ch0091_00_body" -> "M_body".
+        static string WithoutActor(string name) =>
+            System.Text.RegularExpressions.Regex.Replace(name ?? "", "ch[0-9]{4}_[0-9]{2}(_[a-z][a-z0-9]*?)?(_0[0-9])?_", "", System.Text.RegularExpressions.RegexOptions.None, TimeSpan.FromSeconds(1));
+
+        // A .material's uniform values (DeMaterial; our reading: each value record carries the uniform's index NN into the
+        // file's list of uniform names, plus 2): a vec4 "... 03 03 NN 05 08 08 28 00 00 | count 4 | 4 floats" and a float
+        // "0e 03 00 NN 08 08 08 2a | count 1 | float". Kept by the names PokeSim's shader will use: ShadowTint
+        // (u_constantColor0), Tint (u_constantColor5), Add (u_constantColorAdd), EdgeWeight, EdgeId, BloomIntensity.
+        static Dictionary<string, float[]> MaterialValues(byte[] sff, List<string> notes, string material)
+        {
+            var result = new Dictionary<string, float[]>(StringComparer.Ordinal);
+            if (sff == null) return result;
+            var names = MastersGame.SffStrings(sff).Where(s => s.StartsWith("u_", StringComparison.Ordinal) && !s.StartsWith("u_texture", StringComparison.Ordinal)).ToList();
+            if (names.Count == 0) return result;
+            var keep = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["u_constantColor0"] = "ShadowTint", ["u_constantColor5"] = "Tint", ["u_constantColorAdd"] = "Add",
+                ["u_edgeWeight"] = "EdgeWeight", ["u_edgeID"] = "EdgeId", ["u_bloomIntensity"] = "BloomIntensity",
+            };
+            string Name(int nn) => nn - 2 >= 0 && nn - 2 < names.Count && keep.TryGetValue(names[nn - 2], out var k) ? k : null;
+            for (int i = 0; i + 12 + 16 <= sff.Length; i++)
+            {
+                // vec4: 01 15 2a 03 03 NN 05 08 08 28 00 00 | 04 00 00 00 | floats
+                if (sff[i] == 0x01 && sff[i + 1] == 0x15 && sff[i + 2] == 0x2a && sff[i + 3] == 0x03 && sff[i + 4] == 0x03
+                    && sff[i + 6] == 0x05 && sff[i + 7] == 0x08 && sff[i + 8] == 0x08 && sff[i + 9] == 0x28 && sff[i + 10] == 0 && sff[i + 11] == 0
+                    && BitConverter.ToInt32(sff, i + 12) == 4 && Name(sff[i + 5]) is string vec)
+                {
+                    if (i + 16 + 16 <= sff.Length)
+                        result[vec] = new[] { BitConverter.ToSingle(sff, i + 16), BitConverter.ToSingle(sff, i + 20), BitConverter.ToSingle(sff, i + 24), BitConverter.ToSingle(sff, i + 28) };
+                    continue;
+                }
+                // float: 0e 03 00 NN 08 08 08 2a | 01 00 00 00 | float
+                if (sff[i] == 0x0e && sff[i + 1] == 0x03 && sff[i + 2] == 0x00 && sff[i + 4] == 0x08 && sff[i + 5] == 0x08 && sff[i + 6] == 0x08
+                    && sff[i + 7] == 0x2a && BitConverter.ToInt32(sff, i + 8) == 1 && Name(sff[i + 3]) is string one)
+                    result[one] = new[] { BitConverter.ToSingle(sff, i + 12) };
+            }
+            if (!result.ContainsKey("ShadowTint")) notes.Add($"material {material}: no shadow tint read");
+            return result;
+        }
+
+        // ---- motions ----
+
+        static AnimationData ReadMotion(MastersGame game, string actor, string clip, Dictionary<string, int> nodeIndex, List<string> notes)
+        {
+            string seqPath = game.FindAnimation(actor, clip);
+            if (seqPath == null) { notes.Add($"motion {clip}: not in {actor}'s ActorConfig"); return null; }
+            var seq = game.ReadSequence(seqPath);
+            var data = seq.Body != null ? game.Read(seq.Body) : null;
+            if (data == null) { notes.Add($"motion {clip}: {seqPath} names no clip in the files ({seq.Body ?? "none"})"); return null; }
+            var lmd = Lmd.Read(data);
+            var source = lmd.Clips.FirstOrDefault();
+            if (source == null || source.Duration <= 0) { notes.Add($"motion {clip}: {seq.Body} holds no clip"); return null; }
+            float fps = source.Fps > 0 ? source.Fps : 30;
+            var anim = new AnimationData
+            {
+                Name = clip,
+                FramesPerSecond = fps,
+                FrameCount = (int)Math.Round(source.Duration * fps) + 1,
+                Loop = clip == "idle" || clip.EndsWith("_idle", StringComparison.Ordinal) || clip.StartsWith("land", StringComparison.Ordinal) || clip.StartsWith("walk", StringComparison.Ordinal) || clip.StartsWith("run", StringComparison.Ordinal),
+            };
+            float toFrames = source.Duration * fps;
+            int kept = 0, skipped = 0;
+            foreach (var t in source.Tracks)
+            {
+                if (t.TargetKind != 1 || t.Target == null || !nodeIndex.ContainsKey(t.Target)) { skipped++; continue; }
+                var track = new BoneTrackData { Bone = t.Target };
+                if (t.Translation != null) track.Translation = new Keys<Vector3> { Times = Frames(t.Translation, toFrames), Values = Vec3s(t.Translation) };
+                if (t.Scale != null) track.Scale = new Keys<Vector3> { Times = Frames(t.Scale, toFrames), Values = Vec3s(t.Scale) };
+                if (t.Rotation != null) track.Rotation = new Keys<Quaternion> { Times = Frames(t.Rotation, toFrames), Values = Quats(t.Rotation) };
+                anim.Tracks.Add(track);
+                kept++;
+            }
+            string attached = seq.Attached.Count > 0 ? "; attaches " + string.Join(", ", seq.Attached) : "";
+            notes.Add($"motion {clip}: {Path.GetFileName(seq.Body)} {source.Duration:0.###} s at {fps:0} fps, {kept} tracks ({skipped} not on this skeleton){attached}");
+            return anim;
+        }
+
+        static float[] Frames(Lmd.Channel c, float toFrames)
+        {
+            var f = new float[c.Count];
+            for (int i = 0; i < f.Length; i++) f[i] = c.Times[i] * toFrames;
+            return f;
+        }
+
+        static Vector3[] Vec3s(Lmd.Channel c)
+        {
+            var v = new Vector3[c.Count];
+            for (int i = 0; i < v.Length; i++) v[i] = new Vector3(c.Values[i * 3], c.Values[i * 3 + 1], c.Values[i * 3 + 2]);
+            return v;
+        }
+
+        static Quaternion[] Quats(Lmd.Channel c)
+        {
+            var q = new Quaternion[c.Count];
+            for (int i = 0; i < q.Length; i++) q[i] = Quaternion.Normalize(new Quaternion(c.Values[i * 4], c.Values[i * 4 + 1], c.Values[i * 4 + 2], c.Values[i * 4 + 3]));
+            return q;
+        }
+    }
+}

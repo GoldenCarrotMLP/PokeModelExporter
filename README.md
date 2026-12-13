@@ -24,6 +24,7 @@ Each game wants its own extracted RomFS. Commands that read Scarlet/Violet, Lege
 | Sword/Shield | first argument: the folder holding `bin/` (or `update/bin`, `base/bin`, `romfs/bin`) with `bin/pokemon/table/poke_resource_table.gfbpmcatalog` | `swsh-model <folder> <dex> [form] [--gmax] [--shiny] --out <dir>` | `swsh-person` | `swsh-sound` (takes its `sound/NX64/wwise/bank` folder) |
 | Let's Go Pikachu / Eevee | first argument: the folder holding `bin/` (or `romFS/bin`, `romfs/bin`, `update/bin`, `base/bin`) with `bin/pokemon/table/poke_resource_table.gfbpmcatalog`. Under `Documents/PokeSim/Games` the folder may be named `lets go pikachu`, `lets go eevee`, `lets-go` or anything starting with "lets go" | `lgpe-model <folder> <dex> [form] [--female] [--shiny] [--all-clips] --out <dir>`: Kanto's 151 with their Alolan, Mega and female forms, and the partners Pikachu-Starter / Eevee-Starter from their own models; `lgpe-catalog` lists what the game has | `lgpe-person <folder> <id> [--all-clips] --out <dir>`, `lgpe-people` (its 106 people: bodies, battle motions, faces) | not yet |
 | Ultra Sun/Moon (3DS) | first argument: the RomFS holding `a/0/9/4` (or a folder with it in `update/RomFS`, `base/RomFS`) | `usum-model <RomFS> <dex> [form] [gender] [--shiny] [--zmoves <species name>] --out <dir>` | `usum-person` | `ctrvoice` (cries), `ctrsound` (`data/sound/niji_sound.bcsar`) |
+| Pokémon Masters EX (mobile) | first argument: the folder holding the extracted `Trainers/<actor>/` folders (`ch0091_00_shirona`...), or a games folder holding it (named `Masters EX`, `masters-ex` or anything starting with "masters") | not yet | `masters-person <folder> <actor> [--clips idle,join] --out <dir>` (the body with the named motions), `masters-actors` (every actor) | not yet |
 
 `actor`, `swsh-model`, `lgpe-model` and `usum-model` all write `model.glb` + `actor.json` in the same layout, so a game engine can import them the same way. A species or form the game has no model for prints an error and writes nothing.
 
@@ -76,6 +77,15 @@ pokemodelexporter.exe lgpe-people ".\lets-go"
 ```
 
 `--all-clips` exports every animation the Pokémon or person has, under the game's own names, instead of the set PokeSim uses (for a person: an extra `<id>_all.glb`, the body with every clip on it), plus a `face.json` for the eye and mouth animations: see [Let's Go: every animation](#lets-go-every-animation---all-clips). `lgpe-people` lists the people's ids.
+
+Pokémon Masters EX reads the extracted trainer folders (`Trainers/<actor>/`: `ActorConfig.json`, `Models/` with the `.lmd` model, `.material` files and ETC2 `.ktx` textures, `Motions/` with `.animseq` and `.lmd` clips). `masters-person` writes `<actor>.glb`: the skeleton (resting in a T-pose, glTF's axes), the skin, the meshes, the materials with their textures decoded to PNG (the colour as the base colour; the light mask, the matcap and a rim mask as extra maps in the material's extras) and the motions named with `--clips` as glTF animations, by the end of their file names in the actor's `ActorConfig.json` (`idle`, `join`, `start_battle`, `direct`, `switch_out`, `222_pose_03_battlefin`...) or by animation id (`10`, `30`). The face's expression clips (`_uv.lmd`) and the camera clips are not written yet.
+
+```
+pokemodelexporter.exe masters-person ".\Masters EX" ch0091_00_shirona --clips idle,join --out ".\exports\cynthia"
+pokemodelexporter.exe masters-actors ".\Masters EX"
+pokemodelexporter.exe masters-lmd ".\Masters EX\Trainers\ch0091_00_shirona\Motions\ch0091_00_shirona_110_idle.lmd"
+pokemodelexporter.exe masters-ktx ".\Masters EX\Trainers\ch0091_00_shirona\Models\ch0091_00_shirona.fbm\ch0091_00_shirona_co.ktx" --out co.png
+```
 
 Pokémon are chosen by **National Dex number** (plus optional form and gender numbers). The game keys its catalog by its own internal species numbers, which differ from the Dex for most of Gen 9; the game's species table (`personal_array.bin`) links the two (Tinkaton #959 is internal 1002), and the catalog then gives the model folder (Braixen #654 lives in `pm0718`). The mapping was verified by base stats for all 733 species in the game, and `SvPersonal.Stats` lets callers check it against their own data.
 
@@ -142,10 +152,10 @@ Besides models and sounds, the tool converts the data a game needs to replay bat
 
 ## Code
 
-- `Runtime/`: engine-independent C# library (no dependencies, C# 9 / .NET Standard 2.1 compatible). Also usable as a Unity package (`package.json`). Entry points: `SvExporter` (Dex number -> GLB + actor manifest, in one call), `SvPersonal` (species mapping), `WwiseSounds` (event -> sound data). Other games: `Runtime/Sword` (Sword/Shield: `SwshGame`, `SwshModelExport`; Let's Go Pikachu / Eevee, read with Sword/Shield's readers: `LgpeGame`, `LgpeModelExport`, `LgpePeople`), `Runtime/Ctr` (Ultra Sun/Moon: `CtrPokemon`, `UsumPeople`, `CtrSound`), `Runtime/Scarlet/ZaPeople` (Legends Z-A people; its Pokémon go through `SvExporter`).
+- `Runtime/`: engine-independent C# library (no dependencies, C# 9 / .NET Standard 2.1 compatible). Also usable as a Unity package (`package.json`). Entry points: `SvExporter` (Dex number -> GLB + actor manifest, in one call), `SvPersonal` (species mapping), `WwiseSounds` (event -> sound data). Other games: `Runtime/Sword` (Sword/Shield: `SwshGame`, `SwshModelExport`; Let's Go Pikachu / Eevee, read with Sword/Shield's readers: `LgpeGame`, `LgpeModelExport`, `LgpePeople`), `Runtime/Ctr` (Ultra Sun/Moon: `CtrPokemon`, `UsumPeople`, `CtrSound`), `Runtime/Scarlet/ZaPeople` (Legends Z-A people; its Pokémon go through `SvExporter`), `Runtime/Masters` (Pokémon Masters EX's trainers: `MastersGame`, `Lmd`, `MastersPeople`; its textures through `Runtime/Formats/Ktx` and `Etc2`).
 - `Cli/`: the command-line tool. It builds into `.build/` (Unity ignores dot-folders; `bin/` inside the package would be imported as a plugin).
 
-Formats are implemented from public research: the [PokeDocs](https://github.com/pkZukan/PokeDocs) FlatBuffer schemas and hash lists, the published BC7 specification (tables as in Rich Geldreich's bc7decomp, MIT/public domain) and the Tegra X1 block-linear layout.
+Formats are implemented from public research: the [PokeDocs](https://github.com/pkZukan/PokeDocs) FlatBuffer schemas and hash lists, the published BC7 specification (tables as in Rich Geldreich's bc7decomp, MIT/public domain) and the Tegra X1 block-linear layout. ETC2 / EAC and KTX 1.1 come from the Khronos specifications; Pokémon Masters EX's LMD and SFF files from our own reading of the files (no schema is public).
 
 ## Legal
 
