@@ -30,7 +30,7 @@ namespace PokeModelExporter.Sword
     // place a battle uses is measured on the models (Measure).
     public static class SwshStages
     {
-        public const int Version = 1; // bump when the list's content changes (its cache stamp)
+        public const int Version = 2; // bump when the list's content changes (its cache stamp; 2 (stages1b): "trainerReach" / "trainerDistance")
         public const string Background = "battle/data_table/background.prmb";
         public const string PlaceNames = "message/English/common/place_name_indirect";
 
@@ -67,6 +67,11 @@ namespace PokeModelExporter.Sword
             // (a wall Metres over the floor), "blocked" (the waiting camera's view of the place), "eye" (the camera's eye under the floor,
             // Metres its floor's height), "models" (none found), "unreadable"; Place one of Measure's (null for the stage as a whole).
             public readonly List<(string Kind, string Place, float Metres)> Issues = new List<(string, string, float)>();
+            // (stages1b) How far out along the court line (1 m to each trainer's own left, as the court rule stands them) the floor goes
+            // on both sides without a gap or a step (TrainerReach, metres; 11 or more: to the court spot), and the distance proposed for
+            // our trainers on this stage (TrainerDistance: the court rule's 11 m where the floor reaches it, else the reach less a
+            // metre to keep them off the edge, rounded down to half metres, never nearer than Sword/Shield's own spot 5.8 m).
+            public float TrainerReach = -1, TrainerDistance = -1;
         }
 
         // The list (null without background.prmb). log: notes per area.
@@ -274,6 +279,20 @@ namespace PokeModelExporter.Sword
                 float over = Vertical(walls, at.X, at.Z).Where(y => y > floor.Value + 0.05f).DefaultIfEmpty(float.MaxValue).Min();
                 if (over < floor.Value + 2f) s.Issues.Add(("over", name, over - floor.Value));
             }
+            // (stages1b) the trainers' reach along the court line, both sides
+            float Reach(float x, float sign)
+            {
+                float reached = 0;
+                for (float d = 0; d <= Court + 0.001f; d += 0.25f)
+                {
+                    var f = Vertical(tris, x, sign * d).Where(y => y <= 2f).DefaultIfEmpty(float.NaN).Max();
+                    if (float.IsNaN(f) || Math.Abs(f) > 0.3f) break;
+                    reached = d;
+                }
+                return reached;
+            }
+            s.TrainerReach = Math.Min(Reach(-1, 1), Reach(1, -1));
+            s.TrainerDistance = s.TrainerReach >= Court ? Court : Math.Max(GameTrainer, (float)Math.Floor((s.TrainerReach - 1) * 2) / 2);
             // the waiting camera (the medium columns' eye) over its floor and its view of the two Pokemon
             var cam = table.WaitCamera(0, 1, 1);
             var eye = new Vector3(cam.Eye[0], cam.Eye[1], cam.Eye[2]);
@@ -286,6 +305,10 @@ namespace PokeModelExporter.Sword
                     if (Blocked(walls, eye, target)) s.Issues.Add(("blocked", who, 0));
                 }
         }
+
+        // The court rule's trainer distance (Scarlet/Violet's courts, PokeSim's battles) and Sword/Shield's own (the default placement's
+        // trainer spot, 5.8 m) [data].
+        public const float Court = 11, GameTrainer = 5.8f;
 
         // What a Pokemon could stand on: not sky, not see-through (glass, fog, painted lines: "_tp", blend 5), not a light effect's
         // card; blended, emissive ("stagefloor" on the tower summit) and alpha-tested floors (Ballonlea's grass) count. Walls (what
@@ -346,7 +369,8 @@ namespace PokeModelExporter.Sword
         // The list as JSON (PokeSim's BattleStages reads it): {"version", "game": "swsh", "stamp", "groundPresets": {ground: preset},
         // "stages": [{"id": "swsh:<area>", "area", "bg", "ground", "naturePower", "params", "name", "nameLabel", "preset", "presetFrom",
         // "gamePreset", "twin", "models", "shaders", "drawable", "centre": [x, y, z], "centreFrom", "turn", "box": [min, max],
-        // "triangles", "floor": {place: height or null}, "issues": [{"kind", "place", "m"}]}]}; metres and degrees in the game's axes.
+        // "triangles", "trainerReach", "trainerDistance" (stages1b), "floor": {place: height or null}, "issues": [{"kind", "place", "m"}]}]};
+        // metres and degrees in the game's axes.
         public static string ToJson(List<Stage> stages, string stamp)
         {
             var w = new JsonWriter(indent: false);
@@ -369,6 +393,7 @@ namespace PokeModelExporter.Sword
                 w.Name("centreFrom").Value(s.CentreFrom).Name("turn").Value(Math.Round(s.Turn, 2));
                 w.Name("box").BeginArray(); V(w, s.BoxMin); V(w, s.BoxMax); w.EndArray();
                 w.Name("triangles").Value(s.Triangles);
+                if (s.TrainerReach >= 0) w.Name("trainerReach").Value(Math.Round(s.TrainerReach, 2)).Name("trainerDistance").Value(Math.Round(s.TrainerDistance, 2));
                 w.Name("floor").BeginObject();
                 foreach (var (place, floor) in s.Floors) { w.Name(place); if (floor == null) w.Null(); else w.Value(Math.Round(floor.Value, 3)); }
                 w.EndObject();

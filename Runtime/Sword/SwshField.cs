@@ -34,7 +34,7 @@ namespace PokeModelExporter.Sword
     // extras (GlbWriter: {"blobs": {texture: {"view", "size", "mips"}}}; each mip's 6 faces in order, rows top first).
     public static class SwshField
     {
-        public const int Version = 9; // bump when the output changes (FxModels' cache stamp for fields; 9 (stages1a, 2026-12-13): every area's own light preset from its placement, the areas whose models are named otherwise (ModelFiles), and z87's time-of-day probes (written since z87, requested then); 8: + the eg_land03 landing camera blob, wave 7 field2; 2: the sky; 3: no metal; 4: unlit glass; 5: glass a quarter; 6: game parameters + probes for PokeSim/SwshField; 7: light presets fel_190 / fel_999 and the landing camera eg_land01 as JSON blobs, wave 7 field)
+        public const int Version = 10; // bump when the output changes (FxModels' cache stamp for fields; 10 (stages1b, 2026-12-13): each material's program alpha ("alphaOut", ProgramAlpha) for the Gym arenas' and the White hall's backdrop; 9 (stages1a, 2026-12-13): every area's own light preset from its placement, the areas whose models are named otherwise (ModelFiles), and z87's time-of-day probes (written since z87, requested then); 8: + the eg_land03 landing camera blob, wave 7 field2; 2: the sky; 3: no metal; 4: unlit glass; 5: glass a quarter; 6: game parameters + probes for PokeSim/SwshField; 7: light presets fel_190 / fel_999 and the landing camera eg_land01 as JSON blobs, wave 7 field)
 
         public sealed class Info
         {
@@ -85,6 +85,33 @@ namespace PokeModelExporter.Sword
             return files;
         }
         public static string TexturePak(string area) => $"archive/field/area/texture/{area}.gfpak";
+        public static string ShaderPak(string area) => $"archive/field/area/shader/{area}.gfpak";
+
+        // (v10, stages1b) A field material's compiled fragment program (<material>.bnsh_fsh: the BNSH keeps its NV assembly text) and
+        // what it writes to the colour's alpha: 0 the constant 0 ("MOV.F result_color0.w, {0, ...}"), 1 anything computed, null
+        // when there is no program or no text [code: the Gym arenas' fog00_eo writes its alpha, fog01_eo / effect00_eo and the
+        // Battle Tower's light02_eo_tp write 0]. The first program in the file is the colour pass (the second, the depth pass,
+        // writes a constant 1 to x).
+        public static int? ProgramAlpha(byte[] fsh)
+        {
+            if (fsh == null) return null;
+            string text = System.Text.Encoding.ASCII.GetString(fsh);
+            int start = text.IndexOf("!!NVfp5.0", StringComparison.Ordinal);
+            if (start < 0) return null;
+            int end = text.IndexOf("\nEND\n", start, StringComparison.Ordinal);
+            if (end < 0) end = text.Length;
+            int? result = null;
+            foreach (var raw in text.Substring(start, end - start).Split('\n'))
+            {
+                string line = raw.Trim();
+                if (line.StartsWith("OUTPUT", StringComparison.Ordinal) || !line.Contains("result_color0")) continue;
+                int at = line.IndexOf("result_color0", StringComparison.Ordinal);
+                string target = line.Substring(at).Split(',')[0].Trim();
+                if (target == "result_color0.w" || target == "result_color0") // (the last write to alpha wins)
+                    result = target == "result_color0.w" && line.Contains("{0, 0, 0, 0}") && line.StartsWith("MOV", StringComparison.Ordinal) ? 0 : 1;
+            }
+            return result;
+        }
         public static string OtherPak(string area) => $"archive/field/area/other/{area}.gfpak";
         public const string SkyPak = "archive/field/resident/skybox.gfpak";
         // The sky dome's colour: SkyDomeShader colours it from the area's light preset (not read); this blue is fitted to the
@@ -248,6 +275,10 @@ namespace PokeModelExporter.Sword
                     if ((tex.Format & 0xFF) == 0x06) data.Floats["srgb:" + slot] = 1;
                     data.Floats["wrap:" + slot] = kv.Value.WrapU;
                 }
+                // (v10, stages1b) what the material's own fragment program writes to alpha (ShaderPak: the NV text the BNSH keeps):
+                // "alphaOut" 0 = the constant 0 (a premultiplied blend 5 then adds: the "_eo" glows, the fog shells' layered glow),
+                // 1 = a computed alpha (blend 5 covers what's behind: the Gym arenas' backdrop sphere, their floor's fading rim)
+                if (!skyMaterials.Contains(m.Name) && ProgramAlpha(read(ShaderPak(area) + "/" + m.Name + ".bnsh_fsh")) is int alphaOut) data.Floats["alphaOut"] = alphaOut;
                 mappings[m.Name] = map;
             }
             inf.Textures = textures.Count;
