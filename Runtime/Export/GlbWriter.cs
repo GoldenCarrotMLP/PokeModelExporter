@@ -272,6 +272,7 @@ namespace PokeModelExporter.Export
                 j.Append($",\"textures\":[{string.Join(",", tex)}]");
                 j.Append(",\"samplers\":[{\"magFilter\":9729,\"minFilter\":9987,\"wrapS\":10497,\"wrapT\":10497}]");
             }
+            var rootExtras = new List<string>();
             if (_blobs != null && _blobs.Count > 0)
             {
                 var list = new List<string>();
@@ -281,8 +282,13 @@ namespace PokeModelExporter.Export
                     string meta = _blobMeta != null && _blobMeta.TryGetValue(kv.Key, out var m) && !string.IsNullOrEmpty(m) ? "," + m : "";
                     list.Add($"{Str(kv.Key)}:{{\"view\":{view}{meta}}}");
                 }
-                j.Append($",\"extras\":{{\"blobs\":{{{string.Join(",", list)}}}}}");
+                rootExtras.Add($"\"blobs\":{{{string.Join(",", list)}}}");
             }
+            // (mtr4) a model's own root extras (ModelData.RootExtras: Masters EX's springs), JSON values as given
+            if (model.RootExtras != null)
+                foreach (var kv in model.RootExtras)
+                    if (!string.IsNullOrEmpty(kv.Value)) rootExtras.Add($"{Str(kv.Key)}:{kv.Value}");
+            if (rootExtras.Count > 0) j.Append($",\"extras\":{{{string.Join(",", rootExtras)}}}");
             j.Append($",\"accessors\":[{string.Join(",", _accessors)}]");
             j.Append($",\"bufferViews\":[{string.Join(",", _bufferViews)}]");
             j.Append($",\"buffers\":[{{\"byteLength\":{_bin.Length}}}]}}");

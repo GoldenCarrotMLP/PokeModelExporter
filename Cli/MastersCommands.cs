@@ -13,6 +13,7 @@ using PokeModelExporter.Masters;
 //       as glTF animations (clip names as the actor's ActorConfig ends them: idle, join, start_battle, direct, switch_out,
 //       222_pose_03_battlefin...; or an animation id: 10, 30, 10001). --set: also <actor>_set.glb (the battle set PokeSim
 //       converts: the skeleton with the clips under Scarlet/Violet's part names) and <actor>_channels.txt
+//   masters-deform <masters folder> <actor> | --all       (mtr4) the springs a body carries (the .deform read: chains, numbers, shapes)
 //   masters-lmd <file.lmd>                                an LMD's contents (bones, materials, meshes and their layouts, clips)
 //   masters-ktx <file.ktx> --out <file.png>               a texture decoded (ETC2 / EAC)
 // <masters folder>: the game's folder (holding Trainers/: the owner's "Masters EX", the server's "masters-ex"), or a games
@@ -69,6 +70,33 @@ static class MastersCommands
                     Console.WriteLine($"wrote {Path.Combine(dir, actor + "_set.glb")} and {actor}_channels.txt");
                 }
                 return 0;
+            }
+            case "masters-deform":
+            {
+                // (mtr4) an actor's springs as the body carries them (MastersDynamics), or every actor's summary with --all
+                var game = Open(plain[1]);
+                var actors = rest.Contains("--all") ? game.Actors().ToList() : new List<string> { plain[2] };
+                int read = 0, none = 0, failed = 0, chains = 0, bones = 0, shapes = 0;
+                foreach (var actor in actors)
+                {
+                    try
+                    {
+                        var files = game.Model(actor);
+                        var lmdBytes = files.Lmd != null ? game.Read(files.Lmd) : null;
+                        var parents = lmdBytes != null
+                            ? Lmd.Read(lmdBytes).Bones.GroupBy(b => b.Name).ToDictionary(g => g.Key, g => string.IsNullOrEmpty(g.First().Parent) ? null : g.First().Parent, StringComparer.Ordinal)
+                            : null;
+                        var d = MastersDynamics.Read(game, actor, parents);
+                        if (d == null) { none++; if (actors.Count == 1) Console.WriteLine($"{actor}: no .deform"); continue; }
+                        read++;
+                        chains += d.Deformers.Sum(x => x.Chains.Count); bones += d.Deformers.Sum(x => x.Particles.Count); shapes += d.Shapes.Count;
+                        Console.WriteLine($"{actor}\t{d.Summary()}\t{string.Join(" ", d.Deformers.SelectMany(x => x.Chains).Select(c => string.Join(">", c)))}{(d.Notes.Count > 0 ? "\t" + string.Join("; ", d.Notes) : "")}");
+                        if (actors.Count == 1) Console.WriteLine(d.ToJson());
+                    }
+                    catch (Exception e) { failed++; Console.WriteLine($"{actor}\tFAILED {e.Message}"); }
+                }
+                if (actors.Count > 1) Console.WriteLine($"{read} read, {none} without a .deform, {failed} failed; {chains} chains, {bones} bones, {shapes} collision shapes");
+                return failed > 0 ? 1 : 0;
             }
             case "masters-lmd":
             {

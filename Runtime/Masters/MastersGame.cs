@@ -237,6 +237,22 @@ namespace PokeModelExporter.Masters
             return files;
         }
 
+        // (mtr4) The actor's spring deformation (.deform, NaDynamicsDeformation: MastersDynamics) as the files write its path: the
+        // one its .figure names, else Models/<actor>.deform; null when there is none.
+        public string DeformOf(string actor)
+        {
+            if (!Has(actor)) return null;
+            string models = Path.Combine(Trainers, actor, "Models");
+            var figure = Path.Combine(models, actor + ".figure");
+            if (File.Exists(figure))
+                foreach (var raw in SffStrings(File.ReadAllBytes(figure)))
+                {
+                    string s = Clean(raw);
+                    if (s.EndsWith(".deform", StringComparison.Ordinal) && s.StartsWith("Actors/", StringComparison.Ordinal) && Resolve(s) != null) return s;
+                }
+            return File.Exists(Path.Combine(models, actor + ".deform")) ? $"Actors/{actor}/Models/{actor}.deform" : null;
+        }
+
         // A .material file: its shader (the GLSL pair's path without extension) and its textures by slot (u_texture0..3 ->
         // the .ktx path as the files write it).
         public sealed class MaterialFile

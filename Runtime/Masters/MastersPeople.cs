@@ -38,7 +38,7 @@ namespace PokeModelExporter.Masters
     public static class MastersPeople
     {
         // The output's version (PokeSim's MastersTrainerBodies / TrainerMotions stamps): bump when either export changes.
-        public const int Version = 2; // (2, mtr3: the face material's FaceST extras; ExportSet)
+        public const int Version = 3; // (2, mtr3: the face material's FaceST extras; ExportSet. 3, mtr4: the springs, "mastersDynamics")
 
         public sealed class Body
         {
@@ -66,6 +66,21 @@ namespace PokeModelExporter.Masters
             var mappings = new Dictionary<string, MaterialMapping>(StringComparer.Ordinal);
             BuildMaterials(game, files, materialsUsed, model, textures, mappings, body.Notes);
 
+            // (mtr4) the outfit's hair and cloth springs and their collision shapes (.deform: MastersDynamics), for the game's
+            // solver, in the root's extras "mastersDynamics" (the cooked body keeps the GLB's JSON, so clients get them too)
+            try
+            {
+                var parents = lmd.Bones.GroupBy(b => b.Name).ToDictionary(g => g.Key, g => string.IsNullOrEmpty(g.First().Parent) ? null : g.First().Parent, StringComparer.Ordinal);
+                var dynamics = MastersDynamics.Read(game, actor, parents);
+                if (dynamics != null)
+                {
+                    body.Notes.AddRange(dynamics.Notes.Select(n => "springs: " + n));
+                    if (!dynamics.Empty) (model.RootExtras ??= new Dictionary<string, string>())[DynamicsKey] = dynamics.ToJson();
+                    body.Notes.Add("springs: " + dynamics.Summary());
+                }
+            }
+            catch (Exception e) { body.Notes.Add($"springs: {game.DeformOf(actor)} not read ({e.Message})"); }
+
             if (clips != null)
                 foreach (var clip in clips)
                 {
@@ -79,6 +94,9 @@ namespace PokeModelExporter.Masters
                 $"{model.Materials.Count} materials, {textures.Count} textures, {model.Animations.Count} motions; {body.Glb.Length / 1024} KB in {clock.ElapsedMilliseconds} ms");
             return body;
         }
+
+        // The GLB root extras' member that carries the springs (MastersDynamics.ToJson; the game's MastersSprings).
+        public const string DynamicsKey = "mastersDynamics";
 
         // ---- skeleton ----
 

@@ -21,6 +21,9 @@ namespace PokeModelExporter.Model
         // ZaPeople: the rest turned to a T-pose for Mecanim, the meshes still bound in the game's A-pose): GlbWriter takes the
         // inverse bind matrices from these. Null (everything else): the nodes' rest is the bind pose.
         public Matrix4x4[] BindWorld;
+        // Members for the GLB's root extras, each name -> a JSON value as text (mtr4: Pokemon Masters EX's springs,
+        // "mastersDynamics"). Null or empty: none (every other model, unchanged).
+        public Dictionary<string, string> RootExtras;
     }
 
     // A skeletal clip: keyframes per bone (by node name). Channels a track lacks keep the rest pose.
