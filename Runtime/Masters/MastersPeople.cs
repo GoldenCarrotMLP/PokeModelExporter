@@ -38,7 +38,7 @@ namespace PokeModelExporter.Masters
     public static class MastersPeople
     {
         // The output's version (PokeSim's MastersTrainerBodies / TrainerMotions stamps): bump when either export changes.
-        public const int Version = 3; // (2, mtr3: the face material's FaceST extras; ExportSet. 3, mtr4: the springs, "mastersDynamics")
+        public const int Version = 4; // (2, mtr3: the face material's FaceST extras; ExportSet. 3, mtr4: the springs, "mastersDynamics". 4, mtr6: PokeSim's own springs fitted to the clips, "mastersOwnSprings")
 
         public sealed class Body
         {
@@ -68,10 +68,11 @@ namespace PokeModelExporter.Masters
 
             // (mtr4) the outfit's hair and cloth springs and their collision shapes (.deform: MastersDynamics), for the game's
             // solver, in the root's extras "mastersDynamics" (the cooked body keeps the GLB's JSON, so clients get them too)
+            MastersDynamics dynamics = null;
             try
             {
                 var parents = lmd.Bones.GroupBy(b => b.Name).ToDictionary(g => g.Key, g => string.IsNullOrEmpty(g.First().Parent) ? null : g.First().Parent, StringComparer.Ordinal);
-                var dynamics = MastersDynamics.Read(game, actor, parents);
+                dynamics = MastersDynamics.Read(game, actor, parents);
                 if (dynamics != null)
                 {
                     body.Notes.AddRange(dynamics.Notes.Select(n => "springs: " + n));
@@ -80,6 +81,16 @@ namespace PokeModelExporter.Masters
                 }
             }
             catch (Exception e) { body.Notes.Add($"springs: {game.DeformOf(actor)} not read ({e.Message})"); }
+            // (mtr6) PokeSim's own springs for borrowed clips: the parts no .deform chain covers, their numbers fitted to the
+            // outfit's own Masters clips (MastersOwnSprings), in the root's extras "mastersOwnSprings"
+            try
+            {
+                var fitWatch = Stopwatch.StartNew();
+                var own = MastersOwnSprings.Fit(game, actor, model, dynamics?.Deformers.SelectMany(d => d.Chains).SelectMany(c => c) ?? Enumerable.Empty<string>());
+                if (own.Chains.Count > 0) (model.RootExtras ??= new Dictionary<string, string>())[MastersOwnSprings.ExtrasKey] = own.ToJson();
+                body.Notes.Add($"own springs: {own.Chains.Count} chains fitted in {fitWatch.ElapsedMilliseconds} ms");
+            }
+            catch (Exception e) { body.Notes.Add($"own springs: not fitted ({e.Message})"); }
 
             if (clips != null)
                 foreach (var clip in clips)
@@ -518,7 +529,7 @@ namespace PokeModelExporter.Masters
         }
 
         // A body clip (an .lmd path as the files write it) as PokeSim's AnimationData, only this skeleton's bones; null: none.
-        static AnimationData ReadClip(MastersGame game, string lmdPath, string name, Dictionary<string, int> nodeIndex, List<string> notes)
+        internal static AnimationData ReadClip(MastersGame game, string lmdPath, string name, Dictionary<string, int> nodeIndex, List<string> notes)
         {
             var bytes = lmdPath != null ? game.Read(lmdPath) : null;
             if (bytes == null) { notes.Add($"{name}: {lmdPath ?? "no clip"} not in the files"); return null; }
@@ -572,7 +583,7 @@ namespace PokeModelExporter.Masters
             return held;
         }
 
-        static Vector3 SampleV(Keys<Vector3> k, float frame)
+        internal static Vector3 SampleV(Keys<Vector3> k, float frame)
         {
             if (k.Values.Length == 0) return Vector3.Zero;
             if (frame <= k.Times[0]) return k.Values[0];
@@ -585,7 +596,7 @@ namespace PokeModelExporter.Masters
             return k.Values[k.Values.Length - 1];
         }
 
-        static Quaternion SampleQ(Keys<Quaternion> k, float frame)
+        internal static Quaternion SampleQ(Keys<Quaternion> k, float frame)
         {
             if (k.Values.Length == 0) return Quaternion.Identity;
             if (frame <= k.Times[0]) return k.Values[0];

@@ -14,6 +14,7 @@ using PokeModelExporter.Masters;
 //       222_pose_03_battlefin...; or an animation id: 10, 30, 10001). --set: also <actor>_set.glb (the battle set PokeSim
 //       converts: the skeleton with the clips under Scarlet/Violet's part names) and <actor>_channels.txt
 //   masters-deform <masters folder> <actor> | --all       (mtr4) the springs a body carries (the .deform read: chains, numbers, shapes)
+//   masters-ownfit <masters folder> <actor> | --all       (mtr6) PokeSim's own springs fitted to the actor's clips: a table
 //   masters-lmd <file.lmd>                                an LMD's contents (bones, materials, meshes and their layouts, clips)
 //   masters-ktx <file.ktx> --out <file.png>               a texture decoded (ETC2 / EAC)
 // <masters folder>: the game's folder (holding Trainers/: the owner's "Masters EX", the server's "masters-ex"), or a games
@@ -97,6 +98,40 @@ static class MastersCommands
                 }
                 if (actors.Count > 1) Console.WriteLine($"{read} read, {none} without a .deform, {failed} failed; {chains} chains, {bones} bones, {shapes} collision shapes");
                 return failed > 0 ? 1 : 0;
+            }
+            case "masters-ownfit":
+            {
+                // (mtr6) PokeSim's own springs fitted to an actor's clips (MastersOwnSprings), or every actor's with --all: a table
+                var game = Open(plain[1]);
+                var actors = rest.Contains("--all") ? game.Actors().Where(game.HasModel).ToList() : new List<string> { plain[2] };
+                Console.WriteLine("actor	chain	bones	collides	fitted	pull	damping	gravity	keyed swing cm	fitted swing cm	keyed sag cm	error cm	ms");
+                foreach (var actor in actors)
+                {
+                    try
+                    {
+                        var watch = System.Diagnostics.Stopwatch.StartNew();
+                        var files = game.Model(actor);
+                        var lmd = Lmd.Read(game.Read(files.Lmd));
+                        var model = new PokeModelExporter.Model.ModelData();
+                        var idx = new Dictionary<string, int>(StringComparer.Ordinal);
+                        foreach (var b in lmd.Bones)
+                        {
+                            if (idx.ContainsKey(b.Name)) continue;
+                            var node = new PokeModelExporter.Model.NodeData { Name = b.Name };
+                            if (System.Numerics.Matrix4x4.Decompose(b.Local, out var sc, out var rot, out var tr)) { node.Translation = tr; node.Rotation = System.Numerics.Quaternion.Normalize(rot); node.Scale = sc; }
+                            idx[b.Name] = model.Nodes.Count; model.Nodes.Add(node);
+                        }
+                        foreach (var b in lmd.Bones) if (!string.IsNullOrEmpty(b.Parent) && idx.TryGetValue(b.Parent, out int pi) && idx[b.Name] != pi) model.Nodes[idx[b.Name]].Parent = pi;
+                        var parents = lmd.Bones.GroupBy(b => b.Name).ToDictionary(g => g.Key, g => string.IsNullOrEmpty(g.First().Parent) ? null : g.First().Parent, StringComparer.Ordinal);
+                        var dyn = MastersDynamics.Read(game, actor, parents);
+                        var fit = MastersOwnSprings.Fit(game, actor, model, dyn?.Deformers.SelectMany(d => d.Chains).SelectMany(c => c) ?? Enumerable.Empty<string>());
+                        if (fit.LeftOut > 0) Console.WriteLine($"{actor}	(left out: {fit.LeftOut} chains: {string.Join("; ", fit.Notes.Where(n => n.Contains("left out")))})");
+                        foreach (var c in fit.Chains)
+                            Console.WriteLine($"{actor}	{c.Bones[0]}	{c.Bones.Length}	{(c.Legs ? "legs" : "-")}	{(c.Fitted ? "yes" : "still")}	{c.Pull:0.###}	{c.Damping:0.###}	{c.Gravity:0.##}	{c.KeyedSwing:0.00}	{c.SimSwing:0.00}	{c.KeyedSag:0.00}	{c.Error:0.00}	{watch.ElapsedMilliseconds}");
+                    }
+                    catch (Exception e) { Console.WriteLine($"{actor}	FAILED {e.Message}"); }
+                }
+                return 0;
             }
             case "masters-lmd":
             {
