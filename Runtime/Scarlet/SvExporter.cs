@@ -83,6 +83,7 @@ namespace PokeModelExporter.Scarlet
             public string ActorManifest;    // JSON, see ActorManifest
             public SvAnimController Controller; // the face layers, state flags and look-at (null when the files are missing)
             public Func<string, byte[]> Read; // read a file of the model folder
+            public List<string> MaterialNotes; // what the material table's switch changed (null: the form has none)
         }
 
         // The catalog entry for a National Dex number (mapped to the game's model number), or null when
@@ -92,6 +93,14 @@ namespace PokeModelExporter.Scarlet
             if (!Personal.IsPresent(species, form) && !Personal.IsPresent(species)) return null;
             var entry = Catalog.Find(Personal.CatalogSpecies(species, form), form, gender);
             return entry != null && entry.Form == form ? entry : form == 0 ? entry : null;
+        }
+
+        // What the material table's switch gives this form ("color@16": switch "color" at frame 16), or null when its model
+        // and material table aren't shared with other forms or have no usable switch. No conversion: reads the .trmmt only.
+        public string MaterialVariant(int species, int form, int gender = 0, bool shiny = false)
+        {
+            var entry = Find(species, form, gender);
+            return entry == null ? null : SvMaterialSwitch.Describe(Catalog, entry, Archive.Read, shiny);
         }
 
         // Null when the species/form/gender isn't in this game. species = National Dex number.
@@ -111,6 +120,15 @@ namespace PokeModelExporter.Scarlet
             Func<string, byte[]> read = file => Archive.Read(folder + file);
 
             var model = TrinityModelReader.Read(entry.ModelPath.Substring(entry.Folder.Length), read, shiny: options.Shiny, locatorFiles: entry.LocatorFiles());
+            // Forms sharing one model and material table (Arceus's types, Minior's cores, Squawkabilly's plumages): the table's
+            // switch at the form's frame (SvMaterialSwitch); everything else stays as the .trmtr made it.
+            List<string> materialNotes = null;
+            if (SvMaterialSwitch.Frame(Catalog, entry) is int switchFrame)
+            {
+                byte[] table = null;
+                try { table = Archive.Read(entry.DataRoot + entry.MaterialTablePath); } catch (Exception) { table = null; }
+                materialNotes = SvMaterialSwitch.Apply(model, table, options.Shiny, switchFrame);
+            }
             // (svm2) which UV set layer 5 / the layer mask / AO read (Slugma's lava: UVIndexLayer5 1), for SvPokemon's layer 5
             if (SvMaterialBaker.Layer5)
                 try { TrinityModelReader.ReadIntParameters(entry.ModelPath.Substring(entry.Folder.Length), read, model, uvIndices: true); }
@@ -162,6 +180,7 @@ namespace PokeModelExporter.Scarlet
                 ActorManifest = ActorManifest.Write(model, entry, config, options.Shiny, controller, options.Donor?.Controller, more),
                 Controller = controller,
                 Read = read,
+                MaterialNotes = materialNotes,
             };
         }
 

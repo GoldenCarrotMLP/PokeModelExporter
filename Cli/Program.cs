@@ -434,6 +434,8 @@ switch (rest[0])
         File.WriteAllBytes(Path.Combine(outDir, "model.glb"), result.Glb);
         File.WriteAllText(Path.Combine(outDir, "actor.json"), result.ActorManifest);
         Console.WriteLine($"{result.Folder}: {result.Glb.Length} bytes, {result.Model.Animations.Count} clips, size {result.Config?.SizeName}, {watch.ElapsedMilliseconds} ms -> {outDir}");
+        if (result.MaterialNotes != null) foreach (var n in result.MaterialNotes) Console.WriteLine("  " + n);
+        Console.WriteLine("  material variant: " + (exporter.MaterialVariant(species, form, gender, rest.Contains("--shiny")) ?? "none"));
         break;
     }
 
@@ -600,6 +602,90 @@ switch (rest[0])
                 Console.WriteLine($"     material table {e.String(2)}, config {e.String(3)}, icon {e.String(6)}");
             }
         }
+        break;
+    }
+
+    case "mmt": // mmt [catalog species...] [--values]: material tables (.trmmt) with switches: sets, switches, targets, key frames; --values: each track's RGBA per frame (SvMaterialSwitch, research)
+    {
+        var catalog = SvCatalog.Open(archive.Read);
+        bool showValues = rest.Contains("--values");
+        var wanted = new HashSet<int>(rest.Skip(1).Where(a => !a.StartsWith("--")).Select(int.Parse));
+        var byTable = new Dictionary<string, List<SvCatalog.Entry>>();
+        foreach (var e in catalog.Entries)
+        {
+            if (wanted.Count > 0 && !wanted.Contains(e.Species)) continue;
+            if (string.IsNullOrEmpty(e.MaterialTablePath)) continue;
+            string key = e.ModelPath + "|" + e.MaterialTablePath;
+            if (!byTable.TryGetValue(key, out var list)) byTable[key] = list = new List<SvCatalog.Entry>();
+            list.Add(e);
+        }
+        int withSwitches = 0;
+        foreach (var kv in byTable.OrderBy(k => k.Value[0].Species))
+        {
+            var entries = kv.Value;
+            var data = archive.Read(catalog.DataRoot + entries[0].MaterialTablePath);
+            if (data == null) { if (wanted.Count > 0) Console.WriteLine($"{entries[0].MaterialTablePath}: missing"); continue; }
+            var sets = SvMaterialSwitch.Read(data, out string error);
+            if (error != null) { Console.WriteLine($"{entries[0].MaterialTablePath}: {error}"); continue; }
+            if (!sets.Any(s => s.Switches.Count > 0) && wanted.Count == 0) continue;
+            withSwitches++;
+            string forms = string.Join(" ", entries.Select(e => $"{e.Species}_{e.Form}_{e.Gender}"));
+            Console.WriteLine($"{entries[0].MaterialTablePath}  model {entries[0].ModelPath}  entries: {forms}");
+            foreach (var s in sets)
+            {
+                Console.WriteLine($"  set {s.Name}: trmtr [{string.Join(", ", s.MaterialFiles)}], meshes [{string.Join(", ", s.Meshes)}]");
+                foreach (var sw in s.Switches)
+                {
+                    var times = new SortedSet<float>();
+                    foreach (var t in sw.Tracks) foreach (var k in new[] { t.R, t.G, t.B, t.A }) if (k != null) foreach (var x in k.Times) times.Add(x);
+                    var targetSet = new HashSet<(string, string, string)>(sw.Targets);
+                    int matched = sw.Tracks.Count(t => targetSet.Contains((t.Mesh, t.Material, t.Parameter)));
+                    Console.WriteLine($"    switch {sw.Name}: f3 {sw.Field3} f5 {sw.Field5} f6 {sw.Field6}, {sw.Targets.Count} targets, {sw.Tracks.Count} tracks ({matched} match a target), key times [{string.Join(",", times)}]");
+                    Console.WriteLine($"      params: {string.Join(", ", sw.Targets.Select(t => t.Item2 + "." + t.Item3).Distinct())}");
+                    // which frames reproduce the .trmtr's own values (the model as converted before switches)?
+                    try
+                    {
+                        var e0 = entries[0];
+                        string folder = catalog.DataRoot + e0.Folder;
+                        var model = TrinityModelReader.Read(e0.ModelPath.Substring(e0.Folder.Length), f => archive.Read(folder + f), shiny: s.Name.StartsWith("rare"));
+                        var matches = new List<string>();
+                        foreach (var f in times)
+                        {
+                            int same = 0, total = 0;
+                            foreach (var t in sw.Tracks)
+                            {
+                                var mat = model.Materials.Find(m => m.Name == t.Material);
+                                if (mat == null || !mat.Colors.TryGetValue(t.Parameter, out var c)) continue;
+                                total++;
+                                var ch = new[] { t.R, t.G, t.B, t.A }; var cv = new[] { c.X, c.Y, c.Z, c.W };
+                                bool ok = true;
+                                for (int k = 0; k < 4; k++) if (SvMaterialSwitch.Sample(ch[k], f) is float v && Math.Abs(v - cv[k]) > 1e-4f) ok = false;
+                                if (ok) same++;
+                            }
+                            if (total > 0 && same == total) matches.Add(f.ToString());
+                            else if (wanted.Count > 0) matches.Add($"({f}:{same}/{total})");
+                        }
+                        Console.WriteLine($"      frames equal to the .trmtr values: [{string.Join(",", matches)}]");
+                    }
+                    catch (Exception ex) { Console.WriteLine("      (model unreadable: " + ex.Message + ")"); }
+                    // the same material + parameter keyed differently on two meshes?
+                    foreach (var g in sw.Tracks.GroupBy(t => (t.Material, t.Parameter)).Where(g => g.Count() > 1))
+                    {
+                        string Sig(MaterialTrackData t) => string.Join(";", new[] { t.R, t.G, t.B, t.A }.Select(k => k == null ? "-" : string.Join(",", k.Values)));
+                        bool same = g.Select(Sig).Distinct().Count() == 1;
+                        Console.WriteLine($"      {g.Key.Material}.{g.Key.Parameter} on {g.Count()} meshes: {(same ? "same values" : "DIFFERENT values")}");
+                    }
+                    if (!showValues) continue;
+                    foreach (var t in sw.Tracks)
+                    {
+                        Console.WriteLine($"      {t.Mesh} {t.Material}.{t.Parameter}:");
+                        foreach (var f in times)
+                            Console.WriteLine($"        {f,5}: " + string.Join(" ", new[] { t.R, t.G, t.B, t.A }.Select(k => SvMaterialSwitch.Sample(k, f) is float v ? v.ToString("0.###") : "-")));
+                    }
+                }
+            }
+        }
+        Console.Error.WriteLine($"{byTable.Count} model+table pairs, {withSwitches} with switches");
         break;
     }
 
