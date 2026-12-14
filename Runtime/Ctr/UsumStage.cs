@@ -33,7 +33,7 @@ namespace PokeModelExporter.Ctr
     // constant 1 on every BATTLE_bg_* material).
     public static class UsumStage
     {
-        public const int Version = 8;     // bump when the GLB changes (the stage's cache stamp; 2 (stages6b): the clock clip at the five times; 3 (usum-fix): each material's render layer / priority; 4 (stages-tree2): the Battle Tree's grounds with their near ring, Stacked; 5-7 (stages-tree2): cut-out masks' clear texels bled, CutOuts / Bleed (5 bled every binary-alpha texture, 6 none: never served); 8 (stages-tree3): the masks 4x larger (Upscale), their materials SoftCut)
+        public const int Version = 9;     // bump when the GLB changes (the stage's cache stamp; 9 (stagewater2): the looping clip's steady scrolls as "UVScroll<unit>"; 2 (stages6b): the clock clip at the five times; 3 (usum-fix): each material's render layer / priority; 4 (stages-tree2): the Battle Tree's grounds with their near ring, Stacked; 5-7 (stages-tree2): cut-out masks' clear texels bled, CutOuts / Bleed (5 bled every binary-alpha texture, 6 none: never served); 8 (stages-tree3): the masks 4x larger (Upscale), their materials SoftCut)
         public const int ListVersion = 1; // bump when the list changes
         public const string Garc = "a/0/8/1";
         public const string AreaPrefix = "usum_"; // the stage's area on the fields' path ("usum_btl_G_4t_1"); its id is "usum:btl_G_4t_1"
@@ -121,7 +121,9 @@ namespace PokeModelExporter.Ctr
             var slots = Slots(Lz11.Maybe(entry[0]));
             var pack = GfModelPack.Read(slots[0]);
             var gf = pack.Models[0];
-            Bake(gf, Motion(slots, 1), LoopFrame(Motion(slots, 1)));
+            var loop = Motion(slots, 1);
+            var scrolls = Scrolls(gf, loop);
+            Bake(gf, loop, LoopFrame(loop));
             var clock = Motion(slots, 17);
             var times = Times(gf, clock);
             Bake(gf, clock, NoonFrame);
@@ -132,6 +134,11 @@ namespace PokeModelExporter.Ctr
             foreach (var mat in md.Materials)
                 if (times.TryGetValue(mat.Name.StartsWith("hull ", StringComparison.Ordinal) ? mat.Name.Substring(5) : mat.Name, out var perTime))
                     foreach (var kv in perTime) mat.Colors[kv.Key] = kv.Value;
+            // (stagewater2, 2026-12-14) the looping clip's steady scrolls: colors "UVScroll<unit>" (translation U, V per second at 30 frames a
+            // second, from the baked LoopFrame on), for PokeSim to move them live (the water's waves: btl_G_mz1_nami01's three units)
+            foreach (var mat in md.Materials)
+                if (scrolls.TryGetValue(mat.Name.StartsWith("hull ", StringComparison.Ordinal) ? mat.Name.Substring(5) : mat.Name, out var perUnit))
+                    foreach (var kv in perUnit) mat.Colors[kv.Key] = kv.Value;
             // (usum-fix, 2026-12-14) each material's place in the game's draw order: floats "RenderLayer" (0 opaque, 1 translucent) and
             // "RenderPriority" (within the layer). The game draws the background before its Pokemon, layer by layer, by priority: the
             // stadiums' crowd flashes and the festival stage's floor lights test no depth, the caves' grounds write none over their black
@@ -333,6 +340,30 @@ namespace PokeModelExporter.Ctr
         {
             if (slot >= slots.Count || !GfMotion.IsMotion(slots[slot])) return null;
             try { return GfMotion.Read(slots[slot]); } catch (Exception) { return null; }
+        }
+
+        // (stagewater2) The looping clip's UV translations that run at one steady rate (every key's slope the same: the seas' and lakes'
+        // waves, 2 to 8 texture widths a loop), per material and unit as "UVScroll<unit>" = (U, V per second at 30 frames a second, the loop in seconds, 0).
+        // Tracks with eased keys (a wobble, a flash) are left baked at LoopFrame.
+        static Dictionary<string, Dictionary<string, Vector4>> Scrolls(GfModelPack.Model gf, GfMotion m)
+        {
+            var o = new Dictionary<string, Dictionary<string, Vector4>>(StringComparer.Ordinal);
+            if (m == null) return o;
+            float Rate(GfMotion.Curve c)
+            {
+                if (c == null || !c.Animated || c.Frames == null || c.Frames.Length < 2) return 0;
+                float slope = c.Slopes[0];
+                foreach (var s in c.Slopes) if (Math.Abs(s - slope) > 1e-5f) return 0;
+                return slope * 30;
+            }
+            foreach (var u in m.Uvs)
+            {
+                float ru = Rate(u.Channels[3]), rv = Rate(u.Channels[4]);
+                if (ru == 0 && rv == 0) continue;
+                if (!o.TryGetValue(u.Material, out var d)) o[u.Material] = d = new Dictionary<string, Vector4>(StringComparer.Ordinal);
+                d[$"UVScroll{u.Unit}"] = new Vector4(ru, rv, m.FrameCount / 30f, 0); // (z: the loop in seconds, the scroll wraps with it as the game's clip does)
+            }
+            return o;
         }
 
         // (stages6b) The clock clip's values per material at the five times (TimeFrames), as material colours: "UVTransform<unit>_t<k>" for

@@ -101,6 +101,25 @@ static class UsumCommands
                 if (o >= 0) File.WriteAllText(rest[o + 1], UsumStage.ToJson(stages, "cli"));
                 return 0;
             }
+            case "usum-loop": // usum-loop <romfs> <model>: the looping clip's (slot 1) UV tracks, each channel's keys (research: the water's scroll)
+            {
+                var g = Garc.Read(garc);
+                int at = UsumStage.Names(g).IndexOf(rest[2]);
+                if (at < 0) { Console.WriteLine("no background " + rest[2]); return 1; }
+                var slots = UsumStage.Slots(Lz11.Maybe(g[at][0]));
+                if (slots == null || slots.Count < 2 || !GfMotion.IsMotion(slots[1])) { Console.WriteLine("no looping clip"); return 0; }
+                var m = GfMotion.Read(slots[1]);
+                Console.WriteLine($"{rest[2]}: {m.FrameCount} frames, loop {m.Loop}, {m.Uvs.Count} UV tracks, {m.Colors.Count} colour tracks");
+                string[] ch = { "su", "sv", "rot", "tu", "tv" };
+                foreach (var u in m.Uvs)
+                    for (int k = 0; k < 5; k++)
+                    {
+                        var c = u.Channels[k];
+                        if (c == null || !c.Animated) continue;
+                        Console.WriteLine($"  {u.Material} unit {u.Unit} {ch[k]}: " + (c.Frames == null ? "constant " + c.Constant : string.Join(" ", Enumerable.Range(0, c.Frames.Length).Select(i => $"{c.Frames[i]}:{c.Values[i]:0.####}/{c.Slopes[i]:0.#####}"))));
+                    }
+                return 0;
+            }
             case "usum-bgs":
             {
                 var g = Garc.Read(garc);
