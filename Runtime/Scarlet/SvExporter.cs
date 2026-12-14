@@ -237,6 +237,9 @@ namespace PokeModelExporter.Scarlet
             Func<string, byte[]> read = f => readArchive(folder + f);
             if (read(file) == null) return null;
             var model = TrinityModelReader.Read(file, read);
+            // (stages5f) the materials' int parameters too (CastShadow, CategoryLabel...: the GLB's material extras "ints"), for the stage's
+            // shadow casters
+            try { TrinityModelReader.ReadIntParameters(file, read, model); } catch (Exception) { }
             BindRigidMeshes(model, jointRelative: jointRelative);
             Props(model);
             var baked = SvMaterialBaker.Bake(model, read, baseSize: true);

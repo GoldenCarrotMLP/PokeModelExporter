@@ -26,7 +26,7 @@ namespace PokeModelExporter.Scarlet
     // cache packs are the fields'. Ids "sv:<scene>".
     public static class SvStage
     {
-        public const int Version = 5;     // bump when the GLB changes (the stage's cache stamp; 5 (stages5e): svstage.json's "category" and the schoolyard's turn; 4 (stages5d): svstage.json's "sky", the water cavern without the lava cavern; 3 (stages5c): the sushi hall without its platter; 2 (stages5): svstage.json's "mainLight", Z-A's arenas)
+        public const int Version = 6;     // bump when the GLB changes (the stage's cache stamp; 6 (stages5f): the materials' int parameters (CastShadow) in their extras; 5 (stages5e): svstage.json's "category" and the schoolyard's turn; 4 (stages5d): svstage.json's "sky", the water cavern without the lava cavern; 3 (stages5c): the sushi hall without its platter; 2 (stages5): svstage.json's "mainLight", Z-A's arenas)
         public const int ListVersion = 3; // bump when the list's content changes (3 (stages5c): the sushi hall re-measured; 2 (stages5): Z-A's arenas, the schoolyard's court)
         public const string Prefix = "sv_", ZaPrefix = "za_";
         public const string MasterSet = "env/master/master/master.trlgt";
