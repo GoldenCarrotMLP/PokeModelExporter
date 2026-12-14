@@ -30,7 +30,7 @@ namespace PokeModelExporter.Sword
     // place a battle uses is measured on the models (Measure).
     public static class SwshStages
     {
-        public const int Version = 5; // bump when the list's content changes (its cache stamp; 5 (stages3): every stage on its own placement preset; 4 (stages2): the sky, water, local-light and grass-billboard shaders drawn (SwshField.DrawnShaders); 3 (stages1c round 6): the Tower's preset its own fel_178; 2 (stages1b): "trainerReach" / "trainerDistance")
+        public const int Version = 6; // bump when the list's content changes (its cache stamp; 6 (stage review 2026-12-14): the areas' _90 / _91 parts measured too (SwshField 14: the Isle of Armor towers' floor reaches the court rule's 11 m); 5 (stages3): every stage on its own placement preset; 4 (stages2): the sky, water, local-light and grass-billboard shaders drawn (SwshField.DrawnShaders); 3 (stages1c round 6): the Tower's preset its own fel_178; 2 (stages1b): "trainerReach" / "trainerDistance")
         public const string Background = "battle/data_table/background.prmb";
         public const string PlaceNames = "message/English/common/place_name_indirect";
 

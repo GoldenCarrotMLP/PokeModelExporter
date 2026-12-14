@@ -34,7 +34,7 @@ namespace PokeModelExporter.Sword
     // extras (GlbWriter: {"blobs": {texture: {"view", "size", "mips"}}}; each mip's 6 faces in order, rows top first).
     public static class SwshField
     {
-        public const int Version = 13; // bump when the output changes (FxModels' cache stamp for fields; 13 (stages3, 2026-12-13): a field with a fitted preset also carries its own placement's ("presets" blob) for the battle stage; 12 (stages2, 2026-12-13): the other shaders' materials for the engine's own translations (SkyDefaultShader's sky and mask cubes as block blobs and its centre from the battle's, WaterShader's UVs left raw); 11 (stages1c round 6, 2026-12-13): the Battle Tower carries its own preset fel_178 in place of the fitted fel_190; 10 (stages1b, 2026-12-13): each material's program alpha ("alphaOut", ProgramAlpha) for the Gym arenas' and the White hall's backdrop; 9 (stages1a, 2026-12-13): every area's own light preset from its placement, the areas whose models are named otherwise (ModelFiles), and z87's time-of-day probes (written since z87, requested then); 8: + the eg_land03 landing camera blob, wave 7 field2; 2: the sky; 3: no metal; 4: unlit glass; 5: glass a quarter; 6: game parameters + probes for PokeSim/SwshField; 7: light presets fel_190 / fel_999 and the landing camera eg_land01 as JSON blobs, wave 7 field)
+        public const int Version = 14; // bump when the output changes (FxModels' cache stamp for fields; 14 (stage review, 2026-12-14): the areas' _90 / _91 model parts (ModelFiles); 13 (stages3, 2026-12-13): a field with a fitted preset also carries its own placement's ("presets" blob) for the battle stage; 12 (stages2, 2026-12-13): the other shaders' materials for the engine's own translations (SkyDefaultShader's sky and mask cubes as block blobs and its centre from the battle's, WaterShader's UVs left raw); 11 (stages1c round 6, 2026-12-13): the Battle Tower carries its own preset fel_178 in place of the fitted fel_190; 10 (stages1b, 2026-12-13): each material's program alpha ("alphaOut", ProgramAlpha) for the Gym arenas' and the White hall's backdrop; 9 (stages1a, 2026-12-13): every area's own light preset from its placement, the areas whose models are named otherwise (ModelFiles), and z87's time-of-day probes (written since z87, requested then); 8: + the eg_land03 landing camera blob, wave 7 field2; 2: the sky; 3: no metal; 4: unlit glass; 5: glass a quarter; 6: game parameters + probes for PokeSim/SwshField; 7: light presets fel_190 / fel_999 and the landing camera eg_land01 as JSON blobs, wave 7 field)
 
         public sealed class Info
         {
@@ -55,8 +55,8 @@ namespace PokeModelExporter.Sword
         // (v9, stages1a) The area's model files, (name, bytes) in order: <area>_00, _01... as most areas have them; else <area>.gfbmdl
         // (a_btl09_r0502, a_btl23_t0802, a_btl35_vs01 name theirs so); else the folder's own *_NN files (a_pl0120 and a_wr0201_i0120
         // hold a_pl0110's and a_wr0201_i0110's models beside their own textures) [files]. read("<folder>/") lists a folder's file
-        // names, one per line (SwshSource.ReadParticle; null where the reader can't). Not read: _monitor01 (the stadiums' screens)
-        // and _90 / _91.
+        // names, one per line (SwshSource.ReadParticle; null where the reader can't), then _90 ... _99 (v14). Not read: _monitor01
+        // (the stadiums' screens).
         public static List<(string Name, byte[] Data)> ModelFiles(Func<string, byte[]> read, string area)
         {
             var files = new List<(string, byte[])>();
@@ -66,6 +66,15 @@ namespace PokeModelExporter.Sword
                 if (data == null) { if (n > 0) break; else continue; }
                 files.Add(($"{area}_{n:D2}", data));
             }
+            // (v14, stage review 2026-12-14) and its _90 / _91 parts: the Isle of Armor towers' paper windows (_90) and their floor
+            // beyond the court (_91) are only there; elsewhere street and porch lights, Postwick's windows, a Route 1 building,
+            // Stow-on-Side's cliff backdrop [files]. Without them the towers' window frames were open holes onto the sky.
+            if (files.Count > 0)
+                for (int n = 90; n < 100; n++)
+                {
+                    var data = read(ModelPath(area, n));
+                    if (data != null) files.Add(($"{area}_{n:D2}", data));
+                }
             if (files.Count > 0) return files;
             var single = read($"field/model/{area}/{area}.gfbmdl");
             if (single != null) { files.Add((area, single)); return files; }
