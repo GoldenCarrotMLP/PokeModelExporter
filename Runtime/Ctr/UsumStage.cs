@@ -33,7 +33,7 @@ namespace PokeModelExporter.Ctr
     // constant 1 on every BATTLE_bg_* material).
     public static class UsumStage
     {
-        public const int Version = 7;     // bump when the GLB changes (the stage's cache stamp; 2 (stages6b): the clock clip at the five times; 3 (usum-fix): each material's render layer / priority; 4 (stages-tree2): the Battle Tree's grounds with their near ring, Stacked; 5-7 (stages-tree2): cut-out masks' clear texels bled, CutOuts / Bleed (5 bled every binary-alpha texture, 6 none: never served))
+        public const int Version = 8;     // bump when the GLB changes (the stage's cache stamp; 2 (stages6b): the clock clip at the five times; 3 (usum-fix): each material's render layer / priority; 4 (stages-tree2): the Battle Tree's grounds with their near ring, Stacked; 5-7 (stages-tree2): cut-out masks' clear texels bled, CutOuts / Bleed (5 bled every binary-alpha texture, 6 none: never served); 8 (stages-tree3): the masks 4x larger (Upscale), their materials SoftCut)
         public const int ListVersion = 1; // bump when the list changes
         public const string Garc = "a/0/8/1";
         public const string AreaPrefix = "usum_"; // the stage's area on the fields' path ("usum_btl_G_4t_1"); its id is "usum:btl_G_4t_1"
@@ -144,9 +144,23 @@ namespace PokeModelExporter.Ctr
                     mat.Floats["RenderPriority"] = g.RenderPriority;
                 }
             var cutouts = CutOuts(md);
+            // (only the real masks: some alpha-0 texels, every texel 0 or 255)
+            cutouts.IntersectWith(pack.Textures.Where(t => t.Rgba != null && IsBinaryAlpha(t.Rgba, t.Width, t.Height) && HasClear(t.Rgba)).Select(t => System.IO.Path.GetFileNameWithoutExtension(t.Name)));
+            // (stages-tree3) the materials that cut out by such a mask draw it softened (PokeSim's PicaTev PICA_SOFTCUT): float "SoftCut" 1
+            foreach (var mat in md.Materials)
+                foreach (var kv in mat.Textures)
+                {
+                    int unit = kv.Key == "BaseColorMap" ? 0 : kv.Key == "Texture1" ? 1 : kv.Key == "Texture2" ? 2 : -1;
+                    if (unit >= 0 && cutouts.Contains(System.IO.Path.GetFileNameWithoutExtension(kv.Value)) && AlphaFrom(mat, unit)) mat.Floats["SoftCut"] = 1;
+                }
             foreach (var t in pack.Textures)
                 if (t.Rgba != null && !textures.ContainsKey(t.Name))
-                    textures[t.Name] = Png.Encode(cutouts.Contains(System.IO.Path.GetFileNameWithoutExtension(t.Name)) ? Bleed(t.Rgba, t.Width, t.Height) : t.Rgba, t.Width, t.Height);
+                {
+                    bool cut = cutouts.Contains(System.IO.Path.GetFileNameWithoutExtension(t.Name));
+                    int k = cut ? MaskScaleFor(t.Width, t.Height) : 1;
+                    var rgba = cut ? Bleed(t.Rgba, t.Width, t.Height) : t.Rgba;
+                    textures[t.Name] = k > 1 ? Png.Encode(Upscale(rgba, t.Width, t.Height, k), t.Width * k, t.Height * k) : Png.Encode(rgba, t.Width, t.Height);
+                }
             return md;
         }
 
@@ -233,6 +247,55 @@ namespace PokeModelExporter.Ctr
                     }
                 known = next;
                 if (!changed) break;
+            }
+            return o;
+        }
+
+        // (stages-tree3, owner 2026-12-14: "the leaves have a hard cut on the pixels") The cut-out masks drawn MaskScale times larger,
+        // resampled smoothly (Catmull-Rom, wrapping: the masks repeat), so their outline is a rounded shape and PicaTev's soft cut-out
+        // (threshold 0.5 on the resampled alpha) follows it instead of the texel squares. The Tree's alp03 64 x 32 -> 256 x 128 (MaskScaleFor).
+        public const int MaskScale = 4, MaskMaxSide = 512;
+        // (no larger than MaskMaxSide on its longer side: the big masks (the forest's trees, the jungle's backdrop, 512+) stay as they are,
+        // a 4x of them would be 4-8 MB each)
+        public static int MaskScaleFor(int w, int h) => Math.Max(1, Math.Min(MaskScale, MaskMaxSide / Math.Max(1, Math.Max(w, h))));
+
+        static bool HasClear(byte[] rgba)
+        {
+            for (int i = 3; i < rgba.Length; i += 4) if (rgba[i] == 0) return true;
+            return false;
+        }
+
+        static bool IsBinaryAlpha(byte[] rgba, int w, int h)
+        {
+            if (rgba == null || rgba.Length < w * h * 4) return false;
+            for (int i = 0; i < w * h; i++) { byte a = rgba[i * 4 + 3]; if (a != 0 && a != 255) return false; }
+            return true;
+        }
+
+        public static byte[] Upscale(byte[] rgba, int w, int h, int k)
+        {
+            int W = w * k, H = h * k;
+            var o = new byte[W * H * 4];
+            static float Cr(float p0, float p1, float p2, float p3, float t) =>
+                0.5f * (2 * p1 + (-p0 + p2) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t * t + (-p0 + 3 * p1 - 3 * p2 + p3) * t * t * t);
+            for (int y = 0; y < H; y++)
+            {
+                float sy = (y + 0.5f) / k - 0.5f; int y0 = (int)Math.Floor(sy); float ty = sy - y0;
+                for (int x = 0; x < W; x++)
+                {
+                    float sx = (x + 0.5f) / k - 0.5f; int x0 = (int)Math.Floor(sx); float tx = sx - x0;
+                    for (int c = 0; c < 4; c++)
+                    {
+                        float Row(int yy)
+                        {
+                            int ry = ((yy % h) + h) % h;
+                            float P(int xx) { int rx = ((xx % w) + w) % w; return rgba[(ry * w + rx) * 4 + c]; }
+                            return Cr(P(x0 - 1), P(x0), P(x0 + 1), P(x0 + 2), tx);
+                        }
+                        float v = Cr(Row(y0 - 1), Row(y0), Row(y0 + 1), Row(y0 + 2), ty);
+                        o[(y * W + x) * 4 + c] = (byte)Math.Max(0, Math.Min(255, Math.Round(v)));
+                    }
+                }
             }
             return o;
         }
