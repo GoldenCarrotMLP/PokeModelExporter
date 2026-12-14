@@ -25,11 +25,24 @@ namespace PokeModelExporter.Ctr
     //            110 trainer names, 111 class names
     //
     // Trainer ids are "tr<number>" (the record's index, three digits: tr023 is Hala's grand trial). The battle lines (file 109)
-    // are not linked to trainers by any table we found (the field scripts call them), so "lines" stays empty.
+    // are not linked to trainers by any table in the files (the field scripts pick them), so the caller may pass a list of
+    // line numbers per trainer (BattleLines, e.g. PokeSim's Assets/Data/BossRush/usum.json "lines"): lose = a line of the
+    // trainer text (a/0/3/<language> file 109), start = (file, line) of the story text (a/0/4/<language>). The words are
+    // decoded here from the player's own files; the list holds numbers only. Without one, "lines" stays empty.
     public sealed class UsumTrainerImport
     {
         public const string ClassGarc = "a/1/0/5", DataGarc = "a/1/0/6", PokeGarc = "a/1/0/7", PersonalGarc = "a/0/1/7", TextGarc = "a/0/3/2";
         public const int ItemText = 40, AbilityText = 101, LineText = 109, NameText = 110, ClassText = 111;
+        public const string StoryGarc = "a/0/4/2";
+
+        // A trainer's battle lines by number (see the header): Lose a line of file 109, Start (story file, line); -1 = none.
+        public sealed class BattleLine
+        {
+            public int Lose = -1, StartFile = -1, StartLine = -1;
+        }
+
+        // Trainer index -> its lines (null: none known).
+        public Dictionary<int, BattleLine> BattleLines;
 
         static readonly string[] Natures =
         {
@@ -201,7 +214,7 @@ namespace PokeModelExporter.Ctr
                     ["ai"] = "flags 0x" + U32(d, 0x0C).ToString("X"),
                     ["bgm"] = "",
                     ["intro"] = "",
-                    ["lines"] = new Dictionary<string, object>(),
+                    ["lines"] = LinesOf(i, t.Lines),
                     ["team"] = team,
                 };
                 // Battle items the trainer uses (Hala's Super Potion), for the log readers; the format ignores unknown fields.
@@ -217,6 +230,29 @@ namespace PokeModelExporter.Ctr
             Log.Add($"trdata: {trainers.Count} trainers, {pokemon} Pokemon ({unknownSpecies} unknown species, {unknownMoves} unknown moves, {unknownItems} unknown items, {unknownAbilities} unknown abilities)");
             if (unknownItemNames.Count > 0) Log.Add("items Showdown doesn't know: " + string.Join(", ", unknownItemNames));
             return new Dictionary<string, object> { ["format"] = 1L, ["game"] = "usum", ["trainers"] = trainers };
+        }
+
+        List<List<byte[]>> _story;
+        readonly Dictionary<int, List<string>> _storyFiles = new Dictionary<int, List<string>>();
+
+        // A trainer's start / lose lines from BattleLines, decoded from the player's text (only the ones that exist).
+        Dictionary<string, object> LinesOf(int trainer, List<string> loseLines)
+        {
+            var said = new Dictionary<string, object>();
+            if (BattleLines == null || !BattleLines.TryGetValue(trainer, out var b)) return said;
+            if (b.Lose >= 0)
+            {
+                if (b.Lose < loseLines.Count && !string.IsNullOrEmpty(loseLines[b.Lose])) said["lose"] = loseLines[b.Lose];
+                else Log.Add($"tr{trainer:000}: lose line {b.Lose} isn't in text {LineText} ({loseLines.Count} lines)");
+            }
+            if (b.StartFile >= 0)
+            {
+                if (_story == null) _story = Ctr.Garc.Read(Garc(_romfs, StoryGarc));
+                if (!_storyFiles.TryGetValue(b.StartFile, out var file)) _storyFiles[b.StartFile] = file = Text(_story, b.StartFile);
+                if (b.StartLine >= 0 && b.StartLine < file.Count && !string.IsNullOrEmpty(file[b.StartLine])) said["start"] = file[b.StartLine];
+                else Log.Add($"tr{trainer:000}: start line {b.StartFile}:{b.StartLine} isn't in the story text");
+            }
+            return said;
         }
 
         // The ability number in one slot of a species' form (the personal table's form entries follow the base species').
