@@ -40,6 +40,7 @@ if (CtrZRetarget.Handles(rest[0])) return CtrZRetarget.Run(rest, gameFolder, ood
 if (rest[0].StartsWith("swsh-")) return SwshCommands.Run(rest, gameFolder, oodlePath); // Sword/Shield research (Cli/SwshCommands.cs)
 if (LgpeCommands.Handles(rest[0])) return LgpeCommands.Run(rest); // Let's Go's Pokemon and people (Cli/LgpeCommands.cs)
 if (MastersCommands.Handles(rest[0])) return MastersCommands.Run(rest); // Pokemon Masters EX's trainers (Cli/MastersCommands.cs)
+if (rest[0] == "usum-stage" || rest[0] == "usum-stages" || rest[0] == "usum-bgs") return UsumCommands.Stage(rest); // Ultra Sun/Moon's battle backgrounds (UsumStage; Cli/UsumCommands.cs)
 if (rest[0] == "usum-model") return UsumCommands.Model(rest); // usum-model <ultra-sun-moon RomFS> <dex> [form] [gender] [--shiny] --out <dir>: model.glb + actor.json (Cli/UsumCommands.cs)
 if (rest[0] == "usum-person") // usum-person <ultra-sun-moon RomFS> <a/1/7/4 entry> --out <dir>: <model>.glb (the body) + <model>_set.glb + <model>_channels.txt (UsumPeople)
 {
@@ -330,6 +331,14 @@ if (rest[0] == "ctrmotion") // ctrmotion <GARC file> <index> [--out <file.json>]
                     for (int k = 0; k < u.Channels.Length; k++)
                         if (u.Channels[k]?.Frames is { } fr)
                             Console.WriteLine($"  uv {u.Material} channel {k}: " + string.Join(" ", fr.Select((f, i) => $"f{f:0.#}={u.Channels[k].Values[i]:0.####}")));
+            if (pick >= 0)
+                foreach (var c in sm.Colors)
+                    for (int k = 0; k < c.Channels.Length; k++)
+                        if (c.Channels[k] is { } ch && ch.Animated)
+                            Console.WriteLine($"  colour {c.Material} constant {c.Index} channel {"RGBA"[k]}: " + (ch.Frames == null ? ch.Constant.ToString("0.####") : string.Join(" ", ch.Frames.Select((f, i) => $"f{f:0.#}={ch.Values[i]:0.####}"))));
+            if (pick >= 0)
+                foreach (var (mesh, shown) in sm.Visibility)
+                    Console.WriteLine($"  visibility {mesh}: " + string.Join("", shown.Select(x => x ? '1' : '0')));
             if (pick >= 0) Console.WriteLine("  bones: " + string.Join(", ", sm.Bones.Select(b => b.Bone)));
         }
         return 0;
@@ -1196,6 +1205,43 @@ switch (rest[0])
             File.WriteAllText(Path.Combine(outDir, "room.json"), SvRoom.ToJson(scene, Glb, main != null ? SvExporter.RoomParts(archive.Read, main) : null));
             Console.WriteLine("-> " + Path.Combine(outDir, "room.json"));
         }
+        break;
+    }
+    case "scene": // scene <.trscn path> [--no-events]: any scene as SvRoom reads it (Legends Z-A's ik_scene battle areas too, with --game)
+    {
+        var scene = SvRoom.ReadPath(archive.Read, rest[1], events: !rest.Contains("--no-events"));
+        foreach (var f in scene.Files) Console.WriteLine("scene " + f);
+        foreach (var f in scene.Missing) Console.WriteLine("missing " + f);
+        foreach (var p in scene.Parts) Console.WriteLine(FormattableString.Invariant($"part {p.Name}	{p.Model}	at ({p.World.M41:0.###}, {p.World.M42:0.###}, {p.World.M43:0.###})"));
+        foreach (var p in scene.Points) Console.WriteLine(FormattableString.Invariant($"point {p.Name}	{p.Template}	({p.Position.X:0.###}, {p.Position.Y:0.###}, {p.Position.Z:0.###}) yaw {p.Yaw * 180 / Math.PI:0.#}	{p.Scene}"));
+        break;
+    }
+    case "sv-stage": // sv-stage <battle room scene, e.g. battlebg_a_pl11 | za_ba_battle_area_0398_01 with --game <legends-za>> --out <file.glb>: a battle room as PokeSim's stage GLB (SvStage)
+    {
+        var glb = SvStage.Export(archive.Read, rest[1].StartsWith(SvStage.ZaPrefix) ? rest[1] : SvStage.AreaOf(rest[1]), Console.WriteLine);
+        if (glb == null) { Console.Error.WriteLine("not converted: " + rest[1]); return 1; }
+        string outFile = Path.GetFullPath(rest[rest.IndexOf("--out") + 1]);
+        File.WriteAllBytes(outFile, glb);
+        Console.WriteLine($"{glb.Length / 1024} KB -> {outFile}");
+        break;
+    }
+    case "sv-stages": // sv-stages [--za] [--swsh <sword-shield folder>] --out <file.json>: the battle rooms as a stage list (SvStage.Build; places measured with Sword/Shield's table when given)
+    {
+        int sw = rest.IndexOf("--swsh");
+        PokeModelExporter.Sword.SwshStage table = null;
+        if (sw >= 0)
+        {
+            var swsh = PokeModelExporter.Sword.SwshGame.TryOpen(rest[sw + 1], oodlePath);
+            table = PokeModelExporter.Sword.SwshStage.TryRead(swsh);
+        }
+        Dictionary<string, string> names = null;
+        var dat = archive.Read("message/dat/English/common/place_name.dat");
+        if (dat != null) { names = new Dictionary<string, string>(); foreach (var l in GameText.Read(dat, archive.Read("message/dat/English/common/place_name.tbl"))) if (l.Label != null) names[l.Label] = l.Text; }
+        bool za = rest.Contains("--za"); // (Legends Z-A's arenas, with --game <legends-za>)
+        var stages = SvStage.Build(archive.Read, table, za ? null : names, Console.WriteLine, za);
+        string outFile = Path.GetFullPath(rest[rest.IndexOf("--out") + 1]);
+        File.WriteAllText(outFile, PokeModelExporter.Sword.SwshStages.ToJson(stages, "cli", za ? "za" : "sv", SvStage.ListVersion, SvStage.IdOf));
+        foreach (var s in stages) Console.WriteLine($"{s.Area}: {s.Name} drawable {s.Drawable}, {s.Triangles} floor tris, issues {string.Join(" ", s.Issues.Select(i => i.Kind + ":" + i.Place))}");
         break;
     }
     case "lightset": // lightset <.trlgt path> [hour]: a light set's groups and parameters (SvLightSet), each value at the hour (default 12)

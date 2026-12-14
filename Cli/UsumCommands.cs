@@ -4,6 +4,10 @@
 //       Scarlet/Violet donor and Z-Move clips only with --zmoves). The first argument is the extracted RomFS (the folder holding a/0/9/4)
 //       or a folder with it in update/RomFS, base/RomFS or RomFS.
 //       --zmoves <name>: also the motions of the exclusive Z-Move that species name owns (e.g. Pikachu, Decidueye).
+//   usum-stage <ultra-sun-moon RomFS> <background, e.g. btl_G_4t_1> --out <file.glb>   a battle background as a static GLB (UsumStage)
+//   usum-stages <ultra-sun-moon RomFS> [--swsh <sword-shield folder>] [--out <file.json>]   the stage list (every btl_G_* of a/0/8/1),
+//       SwshStages' format with game "usum"; the floors measured at Sword/Shield's battle places when --swsh is given
+//   usum-bgs <ultra-sun-moon RomFS>   every a/0/8/1 entry: its model, kind and filled slots (research)
 
 using System;
 using System.Collections.Generic;
@@ -64,5 +68,52 @@ static class UsumCommands
             foreach (var romfs in new[] { Path.Combine(folder, sub, "RomFS"), Path.Combine(folder, sub, "romfs") })
                 if (File.Exists(Path.Combine(romfs, "a", "0", "9", "4"))) return romfs;
         return null;
+    }
+
+    public static int Stage(List<string> rest)
+    {
+        string romfs = FindRomFs(rest[1]) ?? rest[1];
+        var garc = File.ReadAllBytes(Path.Combine(romfs, UsumStage.Garc));
+        switch (rest[0])
+        {
+            case "usum-stage":
+            {
+                int o = rest.IndexOf("--out");
+                var glb = UsumStage.Export(garc, rest[2], Console.WriteLine) ?? throw new InvalidOperationException("no background " + rest[2]);
+                File.WriteAllBytes(rest[o + 1], glb);
+                Console.WriteLine($"{rest[2]}: {glb.Length / 1024} KB");
+                return 0;
+            }
+            case "usum-stages":
+            {
+                int sw = rest.IndexOf("--swsh"), o = rest.IndexOf("--out");
+                PokeModelExporter.Sword.SwshStage table = null;
+                if (sw >= 0)
+                {
+                    string folder = rest[sw + 1].TrimEnd('/', '\\'), parent = Path.GetDirectoryName(folder);
+                    string oodle = parent == null ? null : Directory.GetFiles(parent, "oo2core_*_win64.dll").FirstOrDefault(); // (the games folder's, README step 5b)
+                    var game = PokeModelExporter.Sword.SwshGame.TryOpen(folder, oodle) ?? throw new InvalidOperationException("no Sword/Shield files in " + rest[sw + 1]);
+                    table = PokeModelExporter.Sword.SwshStage.TryRead(game);
+                }
+                var stages = UsumStage.Build(garc, table, Console.WriteLine);
+                foreach (var st in stages)
+                    Console.WriteLine($"usum:{UsumStage.ModelOf(st.Area)}	{st.Triangles} floor triangles	box {st.BoxMin} .. {st.BoxMax}	" + string.Join(" ", st.Floors.Select(f => $"{f.Place}={(f.Floor == null ? "-" : f.Floor.Value.ToString("0.00"))}")) + "	" + string.Join(" ", st.Issues.Select(i => i.Kind + ":" + i.Place)));
+                if (o >= 0) File.WriteAllText(rest[o + 1], UsumStage.ToJson(stages, "cli"));
+                return 0;
+            }
+            case "usum-bgs":
+            {
+                var g = Garc.Read(garc);
+                var names = UsumStage.Names(g);
+                for (int i = 0; i < g.Count; i++)
+                {
+                    var slots = UsumStage.Slots(Lz11.Maybe(g[i][0]));
+                    var filled = slots == null ? "" : string.Join(",", Enumerable.Range(0, slots.Count).Where(k => slots[k].Length > 0));
+                    Console.WriteLine($"{i}	{names[i] ?? "(light environment)"}	slots {filled}");
+                }
+                return 0;
+            }
+        }
+        return 1;
     }
 }

@@ -25,7 +25,8 @@ namespace PokeModelExporter.Sword
     // in no colour pass, its SkipMainRendering flag) are left out.
     public static class LgpeStage
     {
-        public const int Version = 1; // bump when the output changes (the stage's cache stamp)
+        public const int Version = 2; // bump when the output changes (the stage's cache stamp; 2 (stages3b): + the battle sky btl_sky)
+        public const string Sky = "btl_sky";
         public const string Table = "battle/data_table/beluga_background.prmb";
         public static string Archive(string name) => $"archive/background/{name}.gfpak";
 
@@ -58,6 +59,16 @@ namespace PokeModelExporter.Sword
             if (modelEntry == null) return null;
             var r = SwshModelReader.Read(pak.Read(modelEntry), name);
             var notes = new List<string>();
+            // (v2, stages3b) the battle sky, archive/background/btl_sky.gfpak (a 100 m cloud sphere round the origin, FieldObjectShader): the
+            // outdoor backgrounds have no sky of their own (an empty grey above them); the rooms' walls stand inside it
+            var parts = new List<(SwshModelReader.Result R, Gfpak Pak)> { (r, pak) };
+            if (name != Sky && read(Archive(Sky)) is byte[] skyBytes)
+                try
+                {
+                    var skyPak = new Gfpak(skyBytes);
+                    if (skyPak.Find(Sky + ".gfbmdl") is Gfpak.Entry se) parts.Add((SwshModelReader.Read(skyPak.Read(se), Sky), skyPak));
+                }
+                catch (Exception x) { notes.Add("sky: " + x.Message); }
 
             // the light sets (direction in the game's axes)
             var lights = new Light[4];
@@ -65,7 +76,8 @@ namespace PokeModelExporter.Sword
 
             var combined = new ModelData { Name = name, StandardVertexColors = true };
             var materials = new Dictionary<string, SwshModelReader.Material>();
-            foreach (var m in r.Materials)
+            foreach (var (pr, pp) in parts)
+            foreach (var m in pr.Materials)
             {
                 if (materials.ContainsKey(m.Name) || m.Shader == "FieldShadowOnlyShader") continue;
                 materials[m.Name] = m;
@@ -75,16 +87,21 @@ namespace PokeModelExporter.Sword
                 if (l != null) { data.Floats["lightX"] = l.Dir.X; data.Floats["lightY"] = l.Dir.Y; data.Floats["lightZ"] = l.Dir.Z; }
                 combined.Materials.Add(data);
             }
-            var world = GlbWriter.WorldMatrices(r.Model);
             var none = new Dictionary<string, SwshModelReader.Material>(); // (no UV bake: the engine applies each map's transform)
-            foreach (var mesh in r.Model.Meshes)
+            foreach (var (pr, _) in parts)
             {
-                var kept = mesh.SubMeshes.Where(s => s.Material != null && materials.ContainsKey(s.Material)).ToList();
-                if (kept.Count == 0) continue;
-                mesh.SubMeshes.Clear();
-                mesh.SubMeshes.AddRange(kept);
-                int at = r.Model.Nodes.FindIndex(x => x.Name == mesh.Name);
-                combined.Meshes.Add(SwshField.Split(mesh, at >= 0 ? world[at] : Matrix4x4.Identity, none));
+                var world = GlbWriter.WorldMatrices(pr.Model);
+                foreach (var mesh in pr.Model.Meshes)
+                {
+                    var kept = mesh.SubMeshes.Where(s => s.Material != null && materials.ContainsKey(s.Material)).ToList();
+                    if (kept.Count == 0) continue;
+                    mesh.SubMeshes.Clear();
+                    mesh.SubMeshes.AddRange(kept);
+                    int at = pr.Model.Nodes.FindIndex(x => x.Name == mesh.Name);
+                    var o = SwshField.Split(mesh, at >= 0 ? world[at] : Matrix4x4.Identity, none);
+                    if (pr != r) o.Name = "sky/" + mesh.Name;
+                    combined.Meshes.Add(o);
+                }
             }
 
             // textures: every slot of every material (DepthBuffer is the scene's)
@@ -96,10 +113,11 @@ namespace PokeModelExporter.Sword
                 string key = file + (raw ? "_n" : "");
                 if (textures.ContainsKey(key + ".png")) return key + ".png";
                 var e = pak.Find(file + ".bntx");
+                if (e == null) foreach (var (_, pp) in parts) { if (pp.Find(file + ".bntx") is Gfpak.Entry pe) { e = pe; break; } }
                 if (e == null) { notes.Add($"texture {file}: not in the archive"); return null; }
                 try
                 {
-                    var t = Bntx.Read(pak.Read(e), raw);
+                    var t = Bntx.Read(parts.Select(x => x.Pak).First(pp => pp.Entries.Contains(e)).Read(e), raw);
                     decoded[key] = t;
                     textures[key + ".png"] = PokeModelExporter.Export.Png.Encode(raw ? t.Rgba : Bntx.Mapped(t), t.Width, t.Height);
                     return key + ".png";
@@ -179,7 +197,7 @@ namespace PokeModelExporter.Sword
         }
 
         // ---- The stage list (SwshStages' format, game "lgpe") ----
-        public const int ListVersion = 1; // bump when the list's content changes
+        public const int ListVersion = 2; // bump when the list's content changes (2, stages3b: every archive of the table)
         public static List<SwshStages.Stage> Build(Func<string, byte[]> read, IEnumerable<string> names, SwshStage table, Action<string> log = null)
         {
             var stages = new List<SwshStages.Stage>();
@@ -212,10 +230,16 @@ namespace PokeModelExporter.Sword
             "FieldObjectShader", "FieldObjectShader_room", "FieldObjectShader_Emission", "FieldDefaultShader", "FieldBattleShader01",
             "FieldCliffShader01", "FieldRockShader", "FieldGrassShader01", "FieldGrassShader02", "FieldGrassShader05", "FieldTreeShader01",
             "FieldTreeShader04", "FieldWaterShader01", "FieldWaterShader02", "FieldShadowOnlyShader",
+            // (stages3b) the other 35 backgrounds' families
+            "FieldCliffShader02", "FieldRockShader02", "FieldGrassShader04", "FieldTreeShader02", "FieldWindowShader", "FieldGroundShader01",
         };
 
-        // The backgrounds the stage list offers (owner 2026-12-13, "Boss Rush's 14 first": the Gyms, the Elite Four, the Champion and
-        // Silph Co.; the other 35 follow).
+        // (stages3b, owner 2026-12-13: all of them) Every archive the background table names, once (rows that share one share its stage;
+        // 48 archives, every one in archive/background but btl_sky, which no row names).
+        public static List<string> TableBackgrounds(byte[] prmb) =>
+            Rows(prmb).Where(r => r.Archive != null).Select(r => r.Archive).Distinct().OrderBy(x => x, StringComparer.Ordinal).ToList();
+
+        // The Boss Rush's 14 (stages3: the Gyms, the Elite Four, the Champion and Silph Co.), the first converted.
         public static readonly string[] Backgrounds =
         {
             "btl_N_nibi", "btl_N_hanada", "btl_N_kuchiba", "btl_N_tamamushi", "btl_N_yamabuki", "btl_N_sekichiku", "btl_N_guren", "btl_N_tokiwa",

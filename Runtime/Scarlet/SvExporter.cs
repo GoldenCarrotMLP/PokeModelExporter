@@ -226,6 +226,37 @@ namespace PokeModelExporter.Scarlet
             }, null);
         }
 
+        // (stages4, 2026-12-13) A field prop read as ExportEffectModel(props: true) reads it, without its clips or a GLB: the model at its
+        // rest (rigid meshes in model space; jointRelative as PropsJointRelative's rooms), its baked textures and each material's
+        // mapping as that GLB's (BaseColor where untextured, the see-through layers). SvStage merges a battle room's parts from these.
+        // Null when the model isn't there.
+        internal static (ModelData Model, SvMaterialBaker.Result Baked, Func<MaterialData, MaterialMapping> Map)? ReadProp(Func<string, byte[]> readArchive, string modelPath, bool jointRelative)
+        {
+            int slash = modelPath.LastIndexOf('/');
+            string folder = modelPath.Substring(0, slash + 1), file = modelPath.Substring(slash + 1);
+            Func<string, byte[]> read = f => readArchive(folder + f);
+            if (read(file) == null) return null;
+            var model = TrinityModelReader.Read(file, read);
+            BindRigidMeshes(model, jointRelative: jointRelative);
+            Props(model);
+            var baked = SvMaterialBaker.Bake(model, read, baseSize: true);
+            return (model, baked, m =>
+            {
+                var map = baked.Mappings[m.Name];
+                bool textured = map.BaseColorTexture != null && baked.Textures.ContainsKey(map.BaseColorTexture);
+                if (!textured && m.Colors.TryGetValue("BaseColor", out var c)) map.BaseColorFactor = new[] { c.X, c.Y, c.Z, 1f };
+                PropAlpha(m, map);
+                return map;
+            });
+        }
+
+        // (stages4) A prop model at its rest as ReadProp leaves it, without baking its textures (SvStage's measure of the floor).
+        internal static void RestProp(ModelData model, bool jointRelative)
+        {
+            BindRigidMeshes(model, jointRelative: jointRelative);
+            Props(model);
+        }
+
         // Materials with UVTransformMode "T" (translate only: 150 eye materials) use only the offset of their UVScaleOffset; the
         // scale they carry is not applied. Magnemite's eye says (2, 4) in the material and in every clip, its mesh UVs cover
         // one 0.5 x 0.5 cell of the eye atlas (open / closed / half-closed, chosen by offsets of 0.5), so the scale would

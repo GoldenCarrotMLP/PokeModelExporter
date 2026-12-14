@@ -16,11 +16,11 @@ namespace PokeModelExporter.Ctr
     // an axis times half the angle; set, Euler angles in radians applied X first, then Y, then Z.
     public static class CtrTrainer
     {
-        // A "PC" / "CM" / "EM" container's sub-files (u16 count at 2, count + 1 u32 offsets from 4), or null. ("EM": a/0/9/7,
-        // the battle's render-path resources: edge map, outline, the Z-Power's FullPowerEffect models / shaders / textures.)
+        // A "PC" / "CM" / "EM" / "BG" container's sub-files (u16 count at 2, count + 1 u32 offsets from 4), or null. ("EM": a/0/9/7,
+        // the battle's render-path resources: edge map, outline, the Z-Power's FullPowerEffect models / shaders / textures; "BG": a/0/8/1, the battle backgrounds: UsumStage.)
         public static List<byte[]> Container(byte[] d)
         {
-            if (d == null || d.Length < 8 || !((d[0] == 'P' && d[1] == 'C') || (d[0] == 'C' && d[1] == 'M') || (d[0] == 'E' && d[1] == 'M'))) return null;
+            if (d == null || d.Length < 8 || !((d[0] == 'P' && d[1] == 'C') || (d[0] == 'C' && d[1] == 'M') || (d[0] == 'E' && d[1] == 'M') || (d[0] == 'B' && d[1] == 'G'))) return null;
             int n = BitConverter.ToUInt16(d, 2);
             var list = new List<byte[]>(n);
             for (int i = 0; i < n; i++)

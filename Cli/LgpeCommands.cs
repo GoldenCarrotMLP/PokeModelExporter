@@ -21,8 +21,8 @@ using PokeModelExporter.Sword;
 //       (the same format: the eye atlas's UV offsets, the decal meshes' visibility).
 //   lgpe-people <lets go folder>   every person's id and whether it has a battle set
 //   lgpe-stage <lets go folder> <background, e.g. btl_N_nibi> --out <file.glb>   a battle background as a static GLB (LgpeStage)
-//   lgpe-stages <lets go folder> [--out <file.json>] [--all]   the stage list (LgpeStage.Build; the 14 Boss Rush backgrounds, --all every
-//       archive), SwshStages' format with game "lgpe"; without Sword/Shield's placement table the floors aren't measured
+//   lgpe-stages <lets go folder> [--out <file.json>] [--boss]   the stage list (LgpeStage.Build; every archive the background table
+//       names, --boss the 14 Boss Rush backgrounds), SwshStages' format with game "lgpe"; without Sword/Shield's placement table the floors aren't measured
 // <lets go folder>: the game's folder (holding romFS/), or a games folder (Documents/PokeSim/Games: LgpeGame.FindFolder).
 static class LgpeCommands
 {
@@ -48,7 +48,7 @@ static class LgpeCommands
             case "lgpe-stages":
             {
                 var game = Open(plain[1]);
-                var names = rest.Contains("--all") ? game.Folder("archive/background", "btl_*.gfpak").Keys.Select(Path.GetFileNameWithoutExtension).Where(n => n != "btl_sky") : LgpeStage.Backgrounds;
+                var names = rest.Contains("--boss") ? (IEnumerable<string>)LgpeStage.Backgrounds : LgpeStage.TableBackgrounds(game.Read(LgpeStage.Table));
                 var stages = LgpeStage.Build(game.Read, names, null, Console.WriteLine);
                 foreach (var st in stages) Console.WriteLine($"lgpe:{st.Area}	{(st.Drawable ? "drawn" : "not drawn")}	{string.Join(", ", st.Shaders)}");
                 foreach (var (list, row, archive) in LgpeStage.Rows(game.Read(LgpeStage.Table))) Console.WriteLine($"row {list}.{row}	{archive ?? "-"}");

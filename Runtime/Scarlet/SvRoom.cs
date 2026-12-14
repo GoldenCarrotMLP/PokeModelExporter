@@ -59,6 +59,14 @@ namespace PokeModelExporter.Scarlet
             return scene;
         }
 
+        // (stages5) Any scene by its archive path (Legends Z-A's world/ik_scene/... battle areas: the same scene layout).
+        public static Scene ReadPath(Func<string, byte[]> readArchive, string path, bool events = true)
+        {
+            var scene = new Scene { Room = path.Substring(path.LastIndexOf('/') + 1) };
+            Visit(readArchive, path, Matrix4x4.Identity, scene, events, 0);
+            return scene;
+        }
+
         static void Visit(Func<string, byte[]> read, string path, Matrix4x4 parent, Scene scene, bool events, int depth)
         {
             if (depth > 12 || scene.Files.Contains(path)) return;

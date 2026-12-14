@@ -57,7 +57,9 @@ namespace PokeModelExporter.Scarlet
                         if (!r.Files.ContainsKey(name + ".f32"))
                         {
                             var bytes = read(lm);
-                            var tex = bytes != null ? Texture2D(bytes) : null;
+                            byte[] tex = null;
+                            try { tex = bytes != null ? Texture2D(bytes) : null; }
+                            catch (NotSupportedException e) { log?.Invoke($"lightmap {lm}: {e.Message}"); } // (stages5: Z-A's arenas name non-BC6H maps here)
                             if (tex != null) r.Files[name + ".f32"] = tex; else log?.Invoke($"lightmap {lm}: not read");
                         }
                         if (r.Files.ContainsKey(name + ".f32")) lightmap = name;

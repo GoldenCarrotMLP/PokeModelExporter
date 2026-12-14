@@ -248,6 +248,14 @@ namespace PokeModelExporter.Sword
             s.BoxMin = min;
             s.BoxMax = max;
             s.Triangles = tris.Count / 3;
+            MeasurePlaces(s, tris, walls, table);
+        }
+
+        // (stages4) The battle's places measured on the floor triangles (tris) and the solid ones (walls), in the battle's frame (the
+        // centre at the origin, its +z towards the player's side): Measure's for Sword/Shield's and Let's Go's models, SvStage's for
+        // Scarlet/Violet's rooms.
+        internal static void MeasurePlaces(Stage s, List<Vector3> tris, List<Vector3> walls, SwshStage table)
+        {
             if (table == null) return;
             var places = new List<(string Name, Vector3 At)>();
             var mine = table.Pokemon(0, 0, 1);
@@ -374,7 +382,8 @@ namespace PokeModelExporter.Sword
         // "triangles", "trainerReach", "trainerDistance" (stages1b), "floor": {place: height or null}, "issues": [{"kind", "place", "m"}]}]};
         // metres and degrees in the game's axes.
         // (stages3) game: "lgpe" for Let's Go's backgrounds (LgpeStages: ids "lgpe:<archive>", version LgpeStages.Version)
-        public static string ToJson(List<Stage> stages, string stamp, string game = "swsh", int version = Version)
+        // (stages4) id: a stage's id when it isn't "<game>:<area>" (Scarlet/Violet's "sv:<scene>" for the area "sv_<scene>").
+        public static string ToJson(List<Stage> stages, string stamp, string game = "swsh", int version = Version, Func<Stage, string> id = null)
         {
             var w = new JsonWriter(indent: false);
             w.BeginObject().Name("version").Value(version).Name("game").Value(game).Name("stamp").Value(stamp);
@@ -384,7 +393,7 @@ namespace PokeModelExporter.Sword
             w.Name("stages").BeginArray();
             foreach (var s in stages)
             {
-                w.BeginObject().Name("id").Value(game + ":" + s.Area).Name("area").Value(s.Area).Name("bg").Value(s.Id).Name("ground").Value(s.Ground)
+                w.BeginObject().Name("id").Value(id?.Invoke(s) ?? game + ":" + s.Area).Name("area").Value(s.Area).Name("bg").Value(s.Id).Name("ground").Value(s.Ground)
                     .Name("naturePower").Value(s.NaturePower);
                 w.Name("params").BeginArray(); foreach (var p in s.Params ?? new int[0]) w.Value(p); w.EndArray();
                 w.Name("name").Value(s.Name).Name("nameLabel").Value(s.NameLabel)
