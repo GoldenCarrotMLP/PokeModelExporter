@@ -26,7 +26,7 @@ namespace PokeModelExporter.Scarlet
     // cache packs are the fields'. Ids "sv:<scene>".
     public static class SvStage
     {
-        public const int Version = 3;     // bump when the GLB changes (the stage's cache stamp; 3 (stages5c): the sushi hall without its platter; 2 (stages5): svstage.json's "mainLight", Z-A's arenas)
+        public const int Version = 4;     // bump when the GLB changes (the stage's cache stamp; 4 (stages5d): svstage.json's "sky", the water cavern without the lava cavern; 3 (stages5c): the sushi hall without its platter; 2 (stages5): svstage.json's "mainLight", Z-A's arenas)
         public const int ListVersion = 3; // bump when the list's content changes (3 (stages5c): the sushi hall re-measured; 2 (stages5): Z-A's arenas, the schoolyard's court)
         public const string Prefix = "sv_", ZaPrefix = "za_";
         public const string MasterSet = "env/master/master/master.trlgt";
@@ -40,6 +40,9 @@ namespace PokeModelExporter.Scarlet
             public string NameKey;    // its place's name in message/dat/English/common/place_name (PLACENAME_...)
             public string Why;        // where the centre and turn come from
             public string[] Skip;     // parts left out (the room's other states: Medali's restaurant tables where its battle court goes)
+            // (stages5d, owner 2026-12-14: "A sky is a sky, we can either improve ours or keep it like that") an open room: the engine draws
+            // PokeSim's own sky round it (svstage.json "sky"), tinted by the light sets' Sky group; the game's sky program isn't ported
+            public bool Sky;
             public string Game = "sv"; // (stages5) "za": Legends Z-A's arena (its scene under world/ik_scene/field/area/boss/, its light under light/)
             public string ScenePath => Game == "za" ? $"world/ik_scene/field/area/boss/{Scene}_/{Scene}_0.trscn" : SvRoom.ScenePath(Scene);
             public string Area => (Game == "za" ? ZaPrefix : Prefix) + Scene;
@@ -57,10 +60,10 @@ namespace PokeModelExporter.Scarlet
             new Room { Scene = "battlebg_a_t06_g10", Light = "fel_t06_g10_battle", Centre = new Vector3(11.085f, 0.04f, -18.295f), Turn = 0, NameKey = "PLACENAME_subarea_t06_01", Why = "court lines' centre circle",
                 Skip = new[] { "a_t06_g10_normal", "a_t06_g10_eventwall" } }, // (the restaurant's tables, the black event wall: the scene holds both states)
             // the Academy's schoolyard (the Academy Ace Tournament): one of the two battle courts inside the running track
-            new Room { Scene = "battlebg_sch_ground01", Light = "fel_a_sch_ground01", Centre = new Vector3(15.75f, 0, 7.5f), Turn = 0, NameKey = "PLACENAME_subarea_c01school_02_A", Why = "the +x court's middle (objects_un_court01_01: x 8.42..23.08, z -4.19..19.19, along z)" },
+            new Room { Scene = "battlebg_sch_ground01", Light = "fel_a_sch_ground01", Centre = new Vector3(15.75f, 0, 7.5f), Turn = 0, NameKey = "PLACENAME_subarea_c01school_02_A", Why = "the +x court's middle (objects_un_court01_01: x 8.42..23.08, z -4.19..19.19, along z)", Sky = true },
             // Blueberry Academy's entrance court: its centre circle (a_sch_2_entrance01_court01_floor02: x -1.11..1.11, z 41.11..43.34),
             // the court along x (23.4 x 14.7 m)
-            new Room { Scene = "battlebg_sch_2_entrance01", Light = "fel_a_sch_2_entrance01", Centre = new Vector3(0, 0.02f, 42.225f), Turn = 90, NameKey = "PLACENAME_a_sch_2_entrance01_01", Why = "court's centre circle" },
+            new Room { Scene = "battlebg_sch_2_entrance01", Light = "fel_a_sch_2_entrance01", Centre = new Vector3(0, 0.02f, 42.225f), Turn = 90, NameKey = "PLACENAME_a_sch_2_entrance01_01", Why = "court's centre circle", Sky = true },
         };
 
         // (stages5, 2026-12-14) Legends Z-A's Mega Dimension arenas (owner 2026-12-14: "DLC arenas now"): the Mega boss arena scenes
@@ -70,9 +73,9 @@ namespace PokeModelExporter.Scarlet
         // Centre: the arena model's origin (the scenes have no battle point), its floor measured; turn 0 [choice: no file says].
         public static readonly Room[] ZaRooms =
         {
-            new Room { Game = "za", Scene = "ba_battle_area_0398_01", Light = "env_t4_sp01", Centre = Vector3.Zero, Why = "the arena's origin (t4_sp01)" },
-            new Room { Game = "za", Scene = "ba_battle_area_0384_01", Light = "env_t4_sp02", Centre = Vector3.Zero, Why = "the arena's origin (t4_sp02)" },
-            new Room { Game = "za", Scene = "ba_battle_area_0491_01", Light = "env_t4_sp03", Centre = Vector3.Zero, Why = "the arena's origin (t4_sp03)" },
+            new Room { Game = "za", Scene = "ba_battle_area_0398_01", Light = "env_t4_sp01", Centre = Vector3.Zero, Why = "the arena's origin (t4_sp01)", Sky = true },
+            new Room { Game = "za", Scene = "ba_battle_area_0384_01", Light = "env_t4_sp02", Centre = Vector3.Zero, Why = "the arena's origin (t4_sp02)", Sky = true },
+            new Room { Game = "za", Scene = "ba_battle_area_0491_01", Light = "env_t4_sp03", Centre = Vector3.Zero, Why = "the arena's origin (t4_sp03)", Sky = true },
             new Room { Game = "za", Scene = "ba_battle_area_0383_01", Light = "env_t4_sp04", Centre = Vector3.Zero, Why = "the arena's origin (t4_sp04, magma)" },
             new Room { Game = "za", Scene = "ba_battle_area_0382_01", Light = "env_t4_sp05", Centre = new Vector3(0, 160, 0), Why = "the arena's origin (t4_sp05, water: the scene places it 160 m up)" },
             // (stages5c, coordinator 2026-12-14: without its giant sushi platter, which a sushi_replace01 sub-scene swaps in for an event; at
@@ -187,6 +190,7 @@ namespace PokeModelExporter.Scarlet
             // (stages5: a room without a lightmap, the open arenas, takes the main light on its surfaces as the light set gives it;
             // the rooms with lightmaps keep z48's reading: the main light baked in, not added)
             w.Name("mainLight").Value(lightmaps == 0);
+            w.Name("sky").Value(room.Sky);
             w.Name("centre").BeginArray().Value(room.Centre.X).Value(room.Centre.Y).Value(room.Centre.Z).EndArray().Name("turn").Value(room.Turn);
             w.EndObject();
             blobs["svstage.json"] = Encoding.UTF8.GetBytes(w.ToString());
