@@ -20,7 +20,8 @@ namespace PokeModelExporter.Ctr
     //   (Totems, Pumpkaboo's sizes, Battle Bond Greninja) have a 384-byte placeholder instead of a model.
     //   Skeleton: the bones' rest pose read X first (CtrTrainer.Bake, the motions' rest); names in Scarlet/Violet's spelling
     //   (UsumZClips.SnakeName, or a donor's names through the structural map, so SvExporter.BorrowClips finds them).
-    //   Clips: battle slots 0 wait, 1 appear (roar01), 5 / 6 landing, 8 / 9 physical, 12 / 13 special, 16 damage, 17 faint;
+    //   Clips: battle slots 0 wait, 1 appear (roar01), 5 / 6 landing, 7 the forme change's pose (FormeChangeClip), 8 / 9 physical,
+    //   12 / 13 special, 16 damage, 17 faint;
     //   field 0 / 2 / 3; renamed to Scarlet/Violet's clip names so the actor slots find them (SvName); 30 fps.
     //   Materials: the combiner (CtrTev) baked into one colour texture per material over the mesh's UVs with its vertex
     //   colours (CtrPokemon.Bake), drawn with Scarlet/Violet's lit shader; faces (materials whose UV translation the motions
@@ -30,7 +31,7 @@ namespace PokeModelExporter.Ctr
     public static class CtrPokemon
     {
         // The output's version (PokeSim's GameModels stamp for these models).
-        public const int Version = 4; // 4: GF's segment scale compensation honoured (ScaleCompensate: bone flag bit 0, ScaleCompensation.Apply's helper nodes; usn1: Ultra Necrozma's hips no longer widen its legs); 3: the 3DS materials kept beside the bake (Pica: the units' textures, the lighting LUTs, rest normals in UV 1 / 2, tangents) for PokeSim's PicaPokemon shader (usm1); 2: textures read with v down from the decoded image's top (Sample): the face atlases showed the wrong cell
+        public const int Version = 5; // 5: battle slot 7 kept as a clip (FormeChangeClip: Ultra Necrozma's burst for Ultra Sun/Moon's Ultra Burst scene 923, ultra1); 4: GF's segment scale compensation honoured (ScaleCompensate: bone flag bit 0, ScaleCompensation.Apply's helper nodes; usn1: Ultra Necrozma's hips no longer widen its legs); 3: the 3DS materials kept beside the bake (Pica: the units' textures, the lighting LUTs, rest normals in UV 1 / 2, tangents) for PokeSim's PicaPokemon shader (usm1); 2: textures read with v down from the decoded image's top (Sample): the face atlases showed the wrong cell
         public const string Game = "ultra-sun-moon";
         // (usn1 2026-11-28) GF's bone flag bit 0 = Maya's segment scale compensation [data + footage: every joint of the 44
         // Pokemon models has it (0x01; 0x02 the root, Origin and the skin nodes, 0x00 a few helpers); the clips key the scale of
@@ -98,11 +99,18 @@ namespace PokeModelExporter.Ctr
 
         // ---- the export ----
 
+        // Battle slot 7: the pose a form takes as it comes out of its forme change (Ultra Necrozma's, 90 frames: its light core
+        // alone to frame 25, the body out of it from frame 33, by the slot's own mesh visibility), played by Ultra Sun/Moon's
+        // Ultra Burst scene 923 (14 0 7 at 106) and every Mega Evolution scene (1168-1215, 14 0 7 at 80-113). No Scarlet/Violet
+        // name: PokeSim plays it by this one (StagePresenter.UltraBurst).
+        public const string FormeChangeClip = "00360_formechange01";
+
         // Battle motion slots -> Scarlet/Violet's clip names (null: left out).
         static string SvName(int slot) => slot switch
         {
             0 => "00001_battlewait01_loop",
             1 => "00300_roar01",
+            7 => FormeChangeClip,
             5 => "00155_land02",
             6 => "00156_land01",
             8 => "00400_attack01",
