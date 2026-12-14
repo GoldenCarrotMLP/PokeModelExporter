@@ -33,7 +33,7 @@ namespace PokeModelExporter.Ctr
     // constant 1 on every BATTLE_bg_* material).
     public static class UsumStage
     {
-        public const int Version = 3;     // bump when the GLB changes (the stage's cache stamp; 2 (stages6b): the clock clip at the five times; 3 (usum-fix): each material's render layer / priority)
+        public const int Version = 7;     // bump when the GLB changes (the stage's cache stamp; 2 (stages6b): the clock clip at the five times; 3 (usum-fix): each material's render layer / priority; 4 (stages-tree2): the Battle Tree's grounds with their near ring, Stacked; 5-7 (stages-tree2): cut-out masks' clear texels bled, CutOuts / Bleed (5 bled every binary-alpha texture, 6 none: never served))
         public const int ListVersion = 1; // bump when the list changes
         public const string Garc = "a/0/8/1";
         public const string AreaPrefix = "usum_"; // the stage's area on the fields' path ("usum_btl_G_4t_1"); its id is "usum:btl_G_4t_1"
@@ -88,9 +88,37 @@ namespace PokeModelExporter.Ctr
         {
             if (garcFile == null) return null;
             var garc = Garc_(garcFile);
-            int at = Names(garc).IndexOf(model);
+            var names = Names(garc);
+            int at = names.IndexOf(model);
             if (at < 0) return null;
-            var slots = Slots(Lz11.Maybe(garc[at][0]));
+            var textures = new Dictionary<string, byte[]>();
+            var md = ConvertEntry(garc[at], model, textures, log);
+            // (stages-tree2, 2026-12-14) the near ring stacked on the grounds that have one in Stacked (as the game composes an outdoor
+            // ground: G + N; no file read pairs them, the names do)
+            if (Stacked.Contains(model) && names.IndexOf(NearOf(model)) is int near && near >= 0)
+                Merge(md, ConvertEntry(garc[near], NearOf(model), textures, log), NearSuffix);
+            return GlbWriter.Write(md, textures, mat =>
+            {
+                var map = MaterialMapping.Default(mat);
+                map.Unlit = true; map.DoubleSided = true; // the game's combiner and render state come from the extras (CtrGlb's)
+                return map;
+            });
+        }
+
+        // (stages-tree2, owner 2026-12-14: "Battle Tree stage for Red/Blue", the coordinator: "the Tree's missing sky") The grounds drawn with
+        // their near ring (btl_N_<same name>): the Battle Tree's three, whose rings hold the far side of the Tree (its branches, trunk and
+        // the canopy's backdrop plane). Only these: the indoor rooms that have a ring (the stadiums, Festival Plaza, the jungle...) keep
+        // their looks (owner: "Indoor ones only"; their verdicts were given without rings). The game's pairing is in no file read
+        // (Docs/usum-research.md "Battle backgrounds"): by name. No Tree ground has a far ring or foreground (btl_F_b_* / btl_B_b_*: none).
+        public static readonly string[] Stacked = { "btl_G_b_tw", "btl_G_b_t1", "btl_G_b_t2" };
+        public const string NearSuffix = " (near)"; // the ring's materials' names end with it (they share the ground's names otherwise)
+        public static string NearOf(string ground) => ground.StartsWith("btl_G_", StringComparison.Ordinal) ? "btl_N_" + ground.Substring(6) : null;
+
+        // One background entry as a model: its looping clip at LoopFrame and its clock at noon baked in, the clock's five times and the
+        // game's draw order in its materials; its textures added to `textures` (the first of a name kept: the ring's copies are the ground's).
+        static ModelData ConvertEntry(List<byte[]> entry, string model, Dictionary<string, byte[]> textures, Action<string> log)
+        {
+            var slots = Slots(Lz11.Maybe(entry[0]));
             var pack = GfModelPack.Read(slots[0]);
             var gf = pack.Models[0];
             Bake(gf, Motion(slots, 1), LoopFrame(Motion(slots, 1)));
@@ -115,15 +143,120 @@ namespace PokeModelExporter.Ctr
                     mat.Floats["RenderLayer"] = g.RenderLayer;
                     mat.Floats["RenderPriority"] = g.RenderPriority;
                 }
-            var textures = new Dictionary<string, byte[]>();
+            var cutouts = CutOuts(md);
             foreach (var t in pack.Textures)
-                if (t.Rgba != null) textures[t.Name] = Png.Encode(t.Rgba, t.Width, t.Height);
-            return GlbWriter.Write(md, textures, mat =>
+                if (t.Rgba != null && !textures.ContainsKey(t.Name))
+                    textures[t.Name] = Png.Encode(cutouts.Contains(System.IO.Path.GetFileNameWithoutExtension(t.Name)) ? Bleed(t.Rgba, t.Width, t.Height) : t.Rgba, t.Width, t.Height);
+            return md;
+        }
+
+        // (stages-tree2) The textures whose clear texels never show but through the filter: every material that samples one gives its
+        // alpha as the fragment's (combiner stage 0's alpha is that unit's alpha, replaced or multiplied; the later stages keep the
+        // previous alpha, replaced or multiplied) and discards alpha 0 (alpha test Greater, or Greater-or-equal with a reference above
+        // 0). The other binary-alpha textures show their clear texels' colour (Festival Plaza's neon panel adds them; the jungle's
+        // grass draws them), so they keep their bytes.
+        static HashSet<string> CutOuts(ModelData md)
+        {
+            var ok = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+            foreach (var mat in md.Materials)
+                foreach (var kv in mat.Textures)
+                {
+                    int unit = kv.Key == "BaseColorMap" ? 0 : kv.Key == "Texture1" ? 1 : kv.Key == "Texture2" ? 2 : -1;
+                    string name = System.IO.Path.GetFileNameWithoutExtension(kv.Value);
+                    bool q = unit >= 0 && AlphaFrom(mat, unit);
+                    ok[name] = (!ok.TryGetValue(name, out var before) || before) && q;
+                }
+            return new HashSet<string>(ok.Where(kv => kv.Value).Select(kv => kv.Key), StringComparer.OrdinalIgnoreCase);
+        }
+
+        static bool AlphaFrom(MaterialData mat, int unit)
+        {
+            uint Hex(string key) => mat.ShaderOptions.TryGetValue(key, out var v) && uint.TryParse(v, System.Globalization.NumberStyles.HexNumber, null, out var x) ? x : 0;
+            uint test = Hex("pica.alphaTest");
+            uint func = test >> 4 & 7, reference = test >> 8 & 255;
+            if ((test & 1) == 0 || !(func == 6 || (func == 7 && reference > 0))) return false;
+            if (!mat.ShaderOptions.TryGetValue("pica.tev", out var tev)) return false;
+            var stages = tev.Split(';');
+            for (int st = 0; st < stages.Length; st++)
             {
-                var map = MaterialMapping.Default(mat);
-                map.Unlit = true; map.DoubleSided = true; // the game's combiner and render state come from the extras (CtrGlb's)
-                return map;
-            });
+                var f = stages[st].Split(',');
+                if (f.Length < 3) return false;
+                uint src = uint.Parse(f[0], System.Globalization.NumberStyles.HexNumber), op = uint.Parse(f[1], System.Globalization.NumberStyles.HexNumber),
+                    comb = uint.Parse(f[2], System.Globalization.NumberStyles.HexNumber);
+                uint a0 = src >> 16 & 15, a1 = src >> 20 & 15, op0 = op >> 12 & 7, op1 = op >> 16 & 7, alpha = comb >> 16 & 15;
+                uint want = st == 0 ? 3u + (uint)unit : 15u; // (stage 0: the unit's texture; then the previous stage)
+                bool keeps = alpha == 0 ? a0 == want && op0 == 0 : alpha == 1 && ((a0 == want && op0 == 0) || (a1 == want && op1 == 0));
+                if (!keeps) return false;
+            }
+            return true;
+        }
+
+        // (stages-tree2, 2026-12-14: the owner saw white fringes on the Battle Tree's leaves) A cut-out mask's clear texels take their
+        // neighbours' colour. The Tree's canopy (btl_G_b_*_grd05, the ring's grd07) adds its mask's colour to the leaves (stage 0: leaves +
+        // alp03.rgb, alpha = alp03.a, alpha test > 0); the mask is black where solid and white where clear [data], so our bilinear
+        // filtering pulled the white into every leaf edge that passed the test. Only CutOuts' textures whose alpha is all 0 or 255 (what
+        // shows of their clear texels is the filter's bleed); the rest (soft alpha, weather, glows) keep their bytes. Returns a copy.
+        public static byte[] Bleed(byte[] rgba, int w, int h)
+        {
+            if (rgba == null || rgba.Length < w * h * 4) return rgba;
+            bool any = false;
+            for (int i = 0; i < w * h; i++)
+            {
+                byte a = rgba[i * 4 + 3];
+                if (a != 0 && a != 255) return rgba;
+                if (a == 0) any = true;
+            }
+            if (!any) return rgba;
+            var o = (byte[])rgba.Clone();
+            var known = new bool[w * h];
+            for (int i = 0; i < w * h; i++) known[i] = o[i * 4 + 3] != 0;
+            for (int pass = 0; pass < 16; pass++)
+            {
+                var next = (bool[])known.Clone();
+                bool changed = false;
+                for (int y = 0; y < h; y++)
+                    for (int x = 0; x < w; x++)
+                    {
+                        int i = y * w + x;
+                        if (known[i]) continue;
+                        int r = 0, g = 0, b = 0, n = 0;
+                        for (int dy = -1; dy <= 1; dy++)
+                            for (int dx = -1; dx <= 1; dx++)
+                            {
+                                int xx = (x + dx + w) % w, yy = (y + dy + h) % h, j = yy * w + xx; // (wrapping: the masks repeat)
+                                if (!known[j]) continue;
+                                r += o[j * 4]; g += o[j * 4 + 1]; b += o[j * 4 + 2]; n++;
+                            }
+                        if (n == 0) continue;
+                        o[i * 4] = (byte)(r / n); o[i * 4 + 1] = (byte)(g / n); o[i * 4 + 2] = (byte)(b / n);
+                        next[i] = true; changed = true;
+                    }
+                known = next;
+                if (!changed) break;
+            }
+            return o;
+        }
+
+        // `add`'s nodes, meshes and materials appended to `into` (its bones after into's, its meshes' joints moved with them, its
+        // materials renamed with `suffix` so each keeps its own baked state).
+        static void Merge(ModelData into, ModelData add, string suffix)
+        {
+            int nodes = into.Nodes.Count;
+            foreach (var n in add.Nodes)
+            {
+                if (n.Parent >= 0) n.Parent += nodes;
+                if (n.SkinIndex >= 0) n.SkinIndex += nodes;
+                into.Nodes.Add(n);
+            }
+            foreach (var mat in add.Materials) mat.Name += suffix;
+            into.Materials.AddRange(add.Materials);
+            foreach (var mesh in add.Meshes)
+            {
+                if (mesh.Joints != null) for (int i = 0; i < mesh.Joints.Length; i++) mesh.Joints[i] += nodes;
+                foreach (var sub in mesh.SubMeshes) if (sub.Material != null) sub.Material += suffix;
+                mesh.Name = "near_" + mesh.Name;
+                into.Meshes.Add(mesh);
+            }
         }
 
         // (stages6b) The looping clip's frame the GLB stands still at: a quarter of its length, not frame 0. Several loops start on a
