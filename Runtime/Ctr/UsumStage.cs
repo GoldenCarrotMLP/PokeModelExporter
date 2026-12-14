@@ -33,7 +33,7 @@ namespace PokeModelExporter.Ctr
     // constant 1 on every BATTLE_bg_* material).
     public static class UsumStage
     {
-        public const int Version = 2;     // bump when the GLB changes (the stage's cache stamp; 2 (stages6b): the clock clip at the five times)
+        public const int Version = 3;     // bump when the GLB changes (the stage's cache stamp; 2 (stages6b): the clock clip at the five times; 3 (usum-fix): each material's render layer / priority)
         public const int ListVersion = 1; // bump when the list changes
         public const string Garc = "a/0/8/1";
         public const string AreaPrefix = "usum_"; // the stage's area on the fields' path ("usum_btl_G_4t_1"); its id is "usum:btl_G_4t_1"
@@ -104,6 +104,17 @@ namespace PokeModelExporter.Ctr
             foreach (var mat in md.Materials)
                 if (times.TryGetValue(mat.Name.StartsWith("hull ", StringComparison.Ordinal) ? mat.Name.Substring(5) : mat.Name, out var perTime))
                     foreach (var kv in perTime) mat.Colors[kv.Key] = kv.Value;
+            // (usum-fix, 2026-12-14) each material's place in the game's draw order: floats "RenderLayer" (0 opaque, 1 translucent) and
+            // "RenderPriority" (within the layer). The game draws the background before its Pokemon, layer by layer, by priority: the
+            // stadiums' crowd flashes and the festival stage's floor lights test no depth, the caves' grounds write none over their black
+            // shell (PokeSim's SwshFieldStage.Usum orders its queues by them).
+            var order = gf.Materials.Where(x => x.RenderLayer >= 0).GroupBy(x => x.Name).ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
+            foreach (var mat in md.Materials)
+                if (order.TryGetValue(mat.Name.StartsWith("hull ", StringComparison.Ordinal) ? mat.Name.Substring(5) : mat.Name, out var g))
+                {
+                    mat.Floats["RenderLayer"] = g.RenderLayer;
+                    mat.Floats["RenderPriority"] = g.RenderPriority;
+                }
             var textures = new Dictionary<string, byte[]>();
             foreach (var t in pack.Textures)
                 if (t.Rgba != null) textures[t.Name] = Png.Encode(t.Rgba, t.Width, t.Height);

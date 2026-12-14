@@ -35,6 +35,11 @@ namespace PokeModelExporter.Ctr
             // fills: 6 reflection R, 5 G, 4 B on every Pokemon) and the vertex shader's rim / phong terms (power, scale).
             public uint[] LutHashes = new uint[3];
             public float RimPower, RimScale, PhongPower, PhongScale;
+            // (usum-fix, 2026-12-14) Where the material draws in the model's order: its render layer (0 opaque, 1 translucent on every
+            // battle background read) and its priority within the layer (0-7; the weather layers 6-7 over the grounds' 4-5), the four
+            // words before the render state's command stream: commands length, priority, a 24-bit value, layer, then three LUT
+            // hashes and one more hash (SPICA's GFMaterial reads the same). -1 when they couldn't be read.
+            public int RenderLayer = -1, RenderPriority = -1;
         }
 
         // A fragment lighting look-up table (PICA200 register 0x1C5 selects the table: 0 D0, 1 D1, 3 fresnel, 4 / 5 / 6
@@ -268,6 +273,19 @@ namespace PokeModelExporter.Ctr
             Array.Copy(d, c + 8, mat.Constants, 0, 24);
             Array.Copy(d, c + 32, mat.Colors, 0, 24);
             mat.Commands = Pica.Find(d, o, end, 0x101);
+            // The render layer / priority: the block before the command stream is its length in bytes, the priority, a 24-bit
+            // value, the layer and four hashes (32 bytes), and the stream ends 16 bytes before the section [data: every battle
+            // background's materials: all 1510 of a/0/8/1's]. Found from that length, not from Pica.Find's start (a few materials' padding parses as
+            // commands too and Find starts there, the stream's own words following).
+            for (int q = o; q + 48 <= end; q++)
+            {
+                int length = BitConverter.ToInt32(d, q);
+                if (length <= 0 || (length & 7) != 0 || q + 32 + length + 16 != end) continue;
+                int priority = BitConverter.ToInt32(d, q + 4), layer = BitConverter.ToInt32(d, q + 12);
+                if (layer < 0 || layer > 3 || priority < 0 || priority >= 256) continue; // (a texture coordinate's words can fit the length too)
+                mat.RenderLayer = layer; mat.RenderPriority = priority;
+                break;
+            }
             // Texture coordinate entries: a hash, a length-prefixed texture name (one the model lists), then the unit,
             // mapping, UV scale / rotation / translation and the sampler's wrap and filters.
             for (int p = o; p < end - 8; p++)
