@@ -26,8 +26,8 @@ namespace PokeModelExporter.Scarlet
     // cache packs are the fields'. Ids "sv:<scene>".
     public static class SvStage
     {
-        public const int Version = 6;     // bump when the GLB changes (the stage's cache stamp; 6 (stages5f): the materials' int parameters (CastShadow) in their extras; 5 (stages5e): svstage.json's "category" and the schoolyard's turn; 4 (stages5d): svstage.json's "sky", the water cavern without the lava cavern; 3 (stages5c): the sushi hall without its platter; 2 (stages5): svstage.json's "mainLight", Z-A's arenas)
-        public const int ListVersion = 3; // bump when the list's content changes (3 (stages5c): the sushi hall re-measured; 2 (stages5): Z-A's arenas, the schoolyard's court)
+        public const int Version = 7;     // bump when the GLB changes (the stage's cache stamp; 7 (stages5h): the schoolyard on its -x court; 6 (stages5f): the materials' int parameters (CastShadow) in their extras; 5 (stages5e): svstage.json's "category" and the schoolyard's turn; 4 (stages5d): svstage.json's "sky", the water cavern without the lava cavern; 3 (stages5c): the sushi hall without its platter; 2 (stages5): svstage.json's "mainLight", Z-A's arenas)
+        public const int ListVersion = 4; // bump when the list's content changes (4 (stages5h): the schoolyard's -x court; 3 (stages5c): the sushi hall re-measured; 2 (stages5): Z-A's arenas, the schoolyard's court)
         public const string Prefix = "sv_", ZaPrefix = "za_";
         public const string MasterSet = "env/master/master/master.trlgt";
 
@@ -60,7 +60,7 @@ namespace PokeModelExporter.Scarlet
             new Room { Scene = "battlebg_a_t06_g10", Light = "fel_t06_g10_battle", Centre = new Vector3(11.085f, 0.04f, -18.295f), Turn = 0, NameKey = "PLACENAME_subarea_t06_01", Why = "court lines' centre circle",
                 Skip = new[] { "a_t06_g10_normal", "a_t06_g10_eventwall" } }, // (the restaurant's tables, the black event wall: the scene holds both states)
             // the Academy's schoolyard (the Academy Ace Tournament): one of the two battle courts inside the running track
-            new Room { Scene = "battlebg_sch_ground01", Light = "fel_a_sch_ground01", Centre = new Vector3(15.75f, 0, 7.5f), Turn = 0, NameKey = "PLACENAME_subarea_c01school_02_A", Why = "the +x court's middle (objects_un_court01_01: x 8.42..23.08, z -4.19..19.19, along z)", Sky = true },
+            new Room { Scene = "battlebg_sch_ground01", Light = "fel_a_sch_ground01", Centre = new Vector3(-15.75f, 0, 7.5f), Turn = 180, NameKey = "PLACENAME_subarea_c01school_02_A", Why = "the -x court's middle (objects_un_court01_01: x -23.08..-8.42, z -4.19..19.19, along z), turned 180 [stages5h, the owner's screenshot: the ring's grey half towards the player, the tower top left, the arched facade behind the foe]", Sky = true },
             // Blueberry Academy's entrance court: its centre circle (a_sch_2_entrance01_court01_floor02: x -1.11..1.11, z 41.11..43.34),
             // the court along x (23.4 x 14.7 m)
             new Room { Scene = "battlebg_sch_2_entrance01", Light = "fel_a_sch_2_entrance01", Centre = new Vector3(0, 0.02f, 42.225f), Turn = 90, NameKey = "PLACENAME_a_sch_2_entrance01_01", Why = "court's centre circle", Sky = true },
