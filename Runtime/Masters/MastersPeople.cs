@@ -39,7 +39,7 @@ namespace PokeModelExporter.Masters
     public static class MastersPeople
     {
         // The output's version (PokeSim's MastersTrainerBodies / TrainerMotions stamps): bump when either export changes.
-        public const int Version = 5; // (5, mtr8: the materials' own back-face culling. 2, mtr3: the face material's FaceST extras; ExportSet. 3, mtr4: the springs, "mastersDynamics". 4, mtr6: PokeSim's own springs fitted to the clips, "mastersOwnSprings")
+        public const int Version = 6; // (6, toon2: the rim family's values. 5, mtr8: the materials' own back-face culling. 2, mtr3: the face material's FaceST extras; ExportSet. 3, mtr4: the springs, "mastersDynamics". 4, mtr6: PokeSim's own springs fitted to the clips, "mastersOwnSprings")
 
         public sealed class Body
         {
@@ -443,6 +443,10 @@ namespace PokeModelExporter.Masters
             {
                 ["u_constantColor0"] = "ShadowTint", ["u_constantColor5"] = "Tint", ["u_constantColorAdd"] = "Add",
                 ["u_edgeWeight"] = "EdgeWeight", ["u_edgeID"] = "EdgeId", ["u_bloomIntensity"] = "BloomIntensity",
+                // (toon2) the rim family's (its vertex program: pow(1 - N_view.z, RimParam.x + RimPowerAdd) x (RimParam.y + RimScaleAdd);
+                // its fragment program: x mix(RimShadowColor, RimColor, N.L)^2 x 32 x RimColor.w x the rim mask)
+                ["u_vsRimParam"] = "RimParam", ["u_rimPowerAddVal"] = "RimPowerAdd", ["u_rimScaleAddVal"] = "RimScaleAdd",
+                ["u_rimColorAddVal"] = "RimColor", ["u_rimShadowColorAddVal"] = "RimShadowColor",
             };
             string Name(int nn) => nn - 2 >= 0 && nn - 2 < names.Count && keep.TryGetValue(names[nn - 2], out var k) ? k : null;
             for (int i = 0; i + 12 + 16 <= sff.Length; i++)
@@ -454,6 +458,17 @@ namespace PokeModelExporter.Masters
                 {
                     if (i + 16 + 16 <= sff.Length)
                         result[vec] = new[] { BitConverter.ToSingle(sff, i + 16), BitConverter.ToSingle(sff, i + 20), BitConverter.ToSingle(sff, i + 24), BitConverter.ToSingle(sff, i + 28) };
+                    continue;
+                }
+                // (toon2) the same record with one float (u_rimPowerAddVal: count 1) or with 03 04 before NN (u_vsRimParam): read only
+                // where the strict patterns found nothing for that name, so every value read before stays as it was
+                if (sff[i + 3] == 0x03 && (sff[i + 4] == 0x03 || sff[i + 4] == 0x04) && sff[i + 6] == 0x05 && sff[i + 7] == 0x08 && sff[i + 8] == 0x08
+                    && sff[i + 9] == 0x28 && sff[i + 10] == 0 && sff[i + 11] == 0 && BitConverter.ToInt32(sff, i + 12) is int count && count >= 1 && count <= 4
+                    && Name(sff[i + 5]) is string loose && !result.ContainsKey(loose) && i + 16 + 4 * count <= sff.Length)
+                {
+                    var v = new float[count];
+                    for (int k = 0; k < count; k++) v[k] = BitConverter.ToSingle(sff, i + 16 + 4 * k);
+                    result[loose] = v;
                     continue;
                 }
                 // float: 0e 03 00 NN 08 08 08 2a | 01 00 00 00 | float

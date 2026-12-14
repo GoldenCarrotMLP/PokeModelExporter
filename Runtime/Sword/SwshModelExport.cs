@@ -29,7 +29,8 @@ namespace PokeModelExporter.Sword
         // The output's own version (PokeSim's GameModels.SwshStamp: the Sword/Shield models reconvert when it changes). 1: a
         // material whose colour map is the game's "dummy_col" placeholder takes its colour from its layer (SwshMaterials.Bake layerOnBlank:
         // G-Max Sandaconda's sand coil, BodyB / BodyCVco, was baked plain white).
-        public const int Version = 1;
+        // 2 (toon2): the materials' toon values and maps for PokeSim/Toon (SwshMaterials.Toon).
+        public const int Version = 2;
 
         public sealed class Result
         {
@@ -172,7 +173,8 @@ namespace PokeModelExporter.Sword
             // (padnon1) the atlases' grids, for the face layers' rest cells
             var grids = new Dictionary<string, (int, int)>();
             foreach (var a in atlases) foreach (var name in a.Materials) grids[name] = (a.Columns, a.Rows);
-            var baked = SwshMaterials.Bake(read, pack, faceMaterials, result.Notes, layerOnBlank: true, faceLayers: dialect?.FaceLayers ?? false, faceGrids: grids);
+            var baked = SwshMaterials.Bake(read, pack, faceMaterials, result.Notes, layerOnBlank: true, faceLayers: dialect?.FaceLayers ?? false, faceGrids: grids,
+                toon: dialect == null || dialect.Game == "sword-shield"); // (toon2: Sword/Shield's own models; Let's Go keeps its look)
             result.Glb = GlbWriter.Write(model, baked.Textures, m => baked.Mappings[m.Name], null);
             var (modelHeight, battleHeight) = pack.BattleSize;
             var entry = new SvCatalog.Entry(species, form, gender, pack.Model, "", "", new string[0], new string[0], "");
@@ -360,8 +362,8 @@ namespace PokeModelExporter.Sword
         }
 
         public static Result Bake(SwshModelReader.Result model, SwshPack pack, HashSet<string> faceMaterials, List<string> notes, bool layerOnBlank = false, bool faceLayers = false,
-            IReadOnlyDictionary<string, (int Columns, int Rows)> faceGrids = null) =>
-            Bake(model, file => pack.ReadNamed(file + ".bntx"), faceMaterials, notes, layerOnBlank, faceLayers, faceGrids);
+            IReadOnlyDictionary<string, (int Columns, int Rows)> faceGrids = null, bool toon = false) =>
+            Bake(model, file => pack.ReadNamed(file + ".bntx"), faceMaterials, notes, layerOnBlank, faceLayers, faceGrids, toon);
 
         // readTexture: a texture's .bntx by its name (the material's file name), null when missing (scene models: their
         // folder's files, SwshEffectModel).
@@ -383,8 +385,10 @@ namespace PokeModelExporter.Sword
         // SwshFace): each cell then takes the layer at the material's own rest cell (where its mesh's UVs sit, the cell
         // offset kept), so a mirrored rest cell (EyeR's: the copy's last column) and every cell its clips move to get the
         // iris at the same place; without a grid, the mesh UVs the texel's own position maps to (the people's bake).
+        // toon (PokeSim's toon look, toon2 2026-12-14: Sword/Shield's own models and people, never Let's Go's): each material's toon
+        // values and its own ambient, emission-mask, light-table and sphere maps as they are (Toon below).
         public static Result Bake(SwshModelReader.Result model, Func<string, byte[]> readTexture, HashSet<string> faceMaterials, List<string> notes, bool layerOnBlank = false, bool faceLayers = false,
-            IReadOnlyDictionary<string, (int Columns, int Rows)> faceGrids = null)
+            IReadOnlyDictionary<string, (int Columns, int Rows)> faceGrids = null, bool toon = false)
         {
             var result = new Result();
             var decoded = new Dictionary<string, Bntx.Texture>();
@@ -423,6 +427,7 @@ namespace PokeModelExporter.Sword
                 }
                 data.Shader = "Standard"; // (PokeSim/SvPokemon's lit path: SvMaterials)
                 data.ShaderOptions["SwshShader"] = m.Shader ?? "";
+                if (toon) Toon(m, data, map, Load, result);
                 if (colFile != null) data.Textures["BaseColorMap"] = colFile;
 
                 // Transparency and culling.
@@ -544,6 +549,42 @@ namespace PokeModelExporter.Sword
                 result.Mappings[m.Name] = map;
             }
             return result;
+        }
+
+        // (toon2) PokeDefaultShader's toon inputs for PokeSim/Toon (PokeSim's ToonMaterials; the program's reading: Docs/swsh-vfx-research.md
+        // section 10): option Toon = "swsh"; the values and colours its light table, shadow colours, specular, sphere map and rim
+        // read, the flags as 0 / 1; the colour's UV transform (the maps share it); the maps as the game's own pictures, unbaked
+        // (rows top-down, as every PNG here): SwshAmbientMaskMap (AmbientTex), SwshEmissionMaskMap (EmissionMaskTex: r emission,
+        // g the specular / rim / sphere mask), SwshLightTableMaskMap (LightTblTex, 16 rows), SwshSphereMap (SphereMapTex), and the
+        // first two's wraps (AmbientWrapU / V, EmissionWrapU / V: 0 repeat, 1 clamp, 2 mirror; the GLB has one repeating sampler).
+        static readonly string[] ToonValues =
+        {
+            "ColorUVScaleU", "ColorUVScaleV", "ColorUVTranslateU", "ColorUVTranslateV", "ColorBaseU", "ColorBaseV",
+            "ConstantColor0Val", "ConstantColorSd0Val", "ConstantColorVal", "LightTblIndex", "LightMul", "SpecularPower", "SpecularScale",
+            "RimPower", "RimStrength", "RimColorVal", "EmissionMaskVal", "OnGameEmissionVal", "SphereMapColorVal",
+        };
+        static readonly string[] ToonColors = { "ConstantColor0", "ConstantColorSd0", "ConstantColor", "DeepShadowColor", "SpecularColor", "RimColor", "RimColorShadow", "SphereMapColor" };
+        static readonly string[] ToonFlags = { "AmbientMapEnable", "LightTableEnable", "RimMaskEnable", "SpecularMaskEnable", "EmissionMaskUse", "BaseColorAddEnable", "SphereMapEnable", "SphereMaskEnable" };
+
+        static void Toon(SwshModelReader.Material m, MaterialData data, MaterialMapping map, Func<string, Bntx.Texture> load, Result result)
+        {
+            data.ShaderOptions["Toon"] = "swsh";
+            foreach (var k in ToonValues) if (m.Values.TryGetValue(k, out var v)) data.Floats[k] = v;
+            foreach (var k in ToonFlags) data.Floats[k] = m.Flag(k) ? 1 : 0;
+            foreach (var k in ToonColors) if (m.Colors.TryGetValue(k, out var c)) data.Colors[k] = new Vector4(c.X, c.Y, c.Z, 1);
+            void Map(string sampler, string slot, string wrap = null)
+            {
+                string file = m.Texture(sampler);
+                if (file == null || !(load(file) is Bntx.Texture t)) return;
+                if (!result.Textures.ContainsKey(file)) result.Textures[file] = Png.Encode(t.Rgba, t.Width, t.Height);
+                data.Textures[slot] = file;
+                map.Maps[slot] = file;
+                if (wrap != null && m.Textures.TryGetValue(sampler, out var w)) { data.Floats[wrap + "WrapU"] = w.WrapU; data.Floats[wrap + "WrapV"] = w.WrapV; }
+            }
+            if (m.Flag("AmbientMapEnable")) Map("AmbientTex", "SwshAmbientMaskMap", "Ambient");
+            Map("EmissionMaskTex", "SwshEmissionMaskMap", "Emission");
+            if (m.Flag("LightTableEnable")) Map("LightTblTex", "SwshLightTableMaskMap");
+            if (m.Flag("SphereMapEnable")) Map("SphereMapTex", "SwshSphereMap");
         }
 
         // (padnon1) The centres of the triangles drawn with this material in its first UV set (the game's: v up; stored v down).

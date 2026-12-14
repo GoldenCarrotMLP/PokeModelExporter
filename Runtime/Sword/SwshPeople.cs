@@ -30,7 +30,7 @@ namespace PokeModelExporter.Sword
     public static class SwshPeople
     {
         // The output's version (PokeSim's SwshTrainerBodies / TrainerMotions stamps): bump when either export changes.
-        public const int Version = 2; // (2, padnon1: the eyes' rest cell also as KHR_texture_transform, for plain glTF importers)
+        public const int Version = 3; // (3, toon2: the toon values and maps, SwshMaterials.Toon. 2, padnon1: the eyes' rest cell also as KHR_texture_transform, for plain glTF importers)
 
         // The people's joint indices count every bone (SwshModelReader palette 2): numbered as the Pokemon's (the skinning
         // bones of type 1 only) the arms' twist helpers (L/RArmEX, ForeArmEX, HandEX: type 1 too, but the numbering slips
@@ -108,7 +108,7 @@ namespace PokeModelExporter.Sword
         public static Body ExportBody(SwshGame game, string id)
         {
             var pack = OpenModel(game, id);
-            return pack == null ? null : ExportBody(pack, OpenBattle(game, id), id, ClipName);
+            return pack == null ? null : ExportBody(pack, OpenBattle(game, id), id, ClipName, toon: true);
         }
 
         // (lgpe1) The body from its model's archive and its battle clips' (the same archive in Let's Go: LgpePeople), the
@@ -120,7 +120,8 @@ namespace PokeModelExporter.Sword
         // follow every clip (so this file's node list may differ from the plain body's), the face atlases are those any clip
         // slides, and Body.Channels holds each clip's face UV offsets and decal visibility (as the set's). The decal meshes
         // start hidden as on the plain body (by the battle stance, clipName's). False: the plain body, as before.
-        internal static Body ExportBody(SwshPack pack, SwshPack battle, string id, Func<string, string, string> clipName, bool faceLayers = false, bool allClips = false)
+        // toon (toon2): the materials' toon values and maps (SwshMaterials.Toon): Sword/Shield's people, not Let's Go's.
+        internal static Body ExportBody(SwshPack pack, SwshPack battle, string id, Func<string, string, string> clipName, bool faceLayers = false, bool allClips = false, bool toon = false)
         {
             var result = new Body();
             var modelFile = pack.ReadNamed(Short(id) + ".gfbmdl") ?? pack.ModelFile;
@@ -164,7 +165,7 @@ namespace PokeModelExporter.Sword
                 model.Animations.Clear();
             }
 
-            var baked = SwshMaterials.Bake(read, pack, faces, result.Notes, layerOnBlank: true, faceLayers: faceLayers);
+            var baked = SwshMaterials.Bake(read, pack, faces, result.Notes, layerOnBlank: true, faceLayers: faceLayers, toon: toon);
             foreach (var m in read.Materials)
             {
                 if (!faces.Contains(m.Name)) continue;
