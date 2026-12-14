@@ -30,7 +30,7 @@ namespace PokeModelExporter.Sword
     // place a battle uses is measured on the models (Measure).
     public static class SwshStages
     {
-        public const int Version = 3; // bump when the list's content changes (its cache stamp; 3 (stages1c round 6): the Tower's preset its own fel_178; 2 (stages1b): "trainerReach" / "trainerDistance")
+        public const int Version = 4; // bump when the list's content changes (its cache stamp; 4 (stages2): the sky, water, local-light and grass-billboard shaders drawn (SwshField.DrawnShaders); 3 (stages1c round 6): the Tower's preset its own fel_178; 2 (stages1b): "trainerReach" / "trainerDistance")
         public const string Background = "battle/data_table/background.prmb";
         public const string PlaceNames = "message/English/common/place_name_indirect";
 
@@ -56,7 +56,7 @@ namespace PokeModelExporter.Sword
             public string PresetFrom;       // "placement" (the area's own), "chosen" (SwshLightPreset.AreaPresets), "ground" (its ground kind's usual)
             public readonly List<string> Models = new List<string>();
             public readonly SortedSet<string> Shaders = new SortedSet<string>(StringComparer.Ordinal);
-            public bool Drawable;           // models found and every material FieldDefaultShader (what PokeSim/SwshField draws)
+            public bool Drawable;           // models found and every material one the engine translates (SwshField.DrawnShaders; FieldDefaultShader only until stages2)
             public Vector3 Centre;          // the battle's centre in the area's frame (metres): SwshField moves it to the GLB's origin
             public string CentreFrom;       // "logo", "tile", "none"
             public float Turn;              // degrees about +y from the area's +z to the battle's +z (the player's side)
@@ -175,7 +175,7 @@ namespace PokeModelExporter.Sword
             }
             if (parts.Count == 0) { s.Issues.Add(("models", null, 0)); return; }
             foreach (var r in parts) foreach (var m in r.Materials) s.Shaders.Add(m.Shader ?? "?");
-            s.Drawable = s.Shaders.All(x => x == "FieldDefaultShader");
+            s.Drawable = s.Shaders.All(x => Array.IndexOf(SwshField.DrawnShaders, x) >= 0); // (stages2: SwshField v12's translations)
             s.Centre = SwshField.Centre(parts, out s.CentreFrom);
             s.Turn = Turns.TryGetValue(s.Area, out float turn) ? turn : 0;
             Measure(s, parts, table);

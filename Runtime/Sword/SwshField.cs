@@ -34,7 +34,7 @@ namespace PokeModelExporter.Sword
     // extras (GlbWriter: {"blobs": {texture: {"view", "size", "mips"}}}; each mip's 6 faces in order, rows top first).
     public static class SwshField
     {
-        public const int Version = 11; // bump when the output changes (FxModels' cache stamp for fields; 11 (stages1c round 6, 2026-12-13): the Battle Tower carries its own preset fel_178 in place of the fitted fel_190; 10 (stages1b, 2026-12-13): each material's program alpha ("alphaOut", ProgramAlpha) for the Gym arenas' and the White hall's backdrop; 9 (stages1a, 2026-12-13): every area's own light preset from its placement, the areas whose models are named otherwise (ModelFiles), and z87's time-of-day probes (written since z87, requested then); 8: + the eg_land03 landing camera blob, wave 7 field2; 2: the sky; 3: no metal; 4: unlit glass; 5: glass a quarter; 6: game parameters + probes for PokeSim/SwshField; 7: light presets fel_190 / fel_999 and the landing camera eg_land01 as JSON blobs, wave 7 field)
+        public const int Version = 12; // bump when the output changes (FxModels' cache stamp for fields; 12 (stages2, 2026-12-13): the other shaders' materials for the engine's own translations (SkyDefaultShader's sky and mask cubes as block blobs and its centre from the battle's, WaterShader's UVs left raw); 11 (stages1c round 6, 2026-12-13): the Battle Tower carries its own preset fel_178 in place of the fitted fel_190; 10 (stages1b, 2026-12-13): each material's program alpha ("alphaOut", ProgramAlpha) for the Gym arenas' and the White hall's backdrop; 9 (stages1a, 2026-12-13): every area's own light preset from its placement, the areas whose models are named otherwise (ModelFiles), and z87's time-of-day probes (written since z87, requested then); 8: + the eg_land03 landing camera blob, wave 7 field2; 2: the sky; 3: no metal; 4: unlit glass; 5: glass a quarter; 6: game parameters + probes for PokeSim/SwshField; 7: light presets fel_190 / fel_999 and the landing camera eg_land01 as JSON blobs, wave 7 field)
 
         public sealed class Info
         {
@@ -219,6 +219,26 @@ namespace PokeModelExporter.Sword
                 catch (Exception e) { inf.Notes.Add($"probe {file}: {e.Message}"); }
             }
 
+            // (v12, stages2) SkyDefaultShader's pictures (SkyMap: the area's backdrop, BC6H; MaskMap: where it is drawn, BC4) as the
+            // cube's first mip in its own blocks ("cube-bc": "format" the BRTI format, "size"; each face's blocks in order): the engine
+            // uploads them as they are where the GPU takes them, else decodes them.
+            void CubeBlob(string file)
+            {
+                if (blobs.ContainsKey(file)) return;
+                var bytes = read(TexturePak(area) + "/" + file + ".bntx");
+                if (bytes == null) { inf.Notes.Add($"sky cube {file}: not found"); return; }
+                try
+                {
+                    var faces = Bntx.CubeBlocks(bytes, 0, out int size, out uint format);
+                    if (faces == null) { inf.Notes.Add($"sky cube {file}: not a block-compressed cube"); return; }
+                    using var ms = new System.IO.MemoryStream();
+                    foreach (var f in faces) ms.Write(f, 0, f.Length);
+                    blobs[file] = ms.ToArray();
+                    blobMeta[file] = $"\"size\":{size},\"format\":{format},\"kind\":\"cube-bc\"";
+                }
+                catch (Exception e) { inf.Notes.Add($"sky cube {file}: {e.Message}"); }
+            }
+
             var mappings = new Dictionary<string, MaterialMapping>();
             foreach (var m in materials.Values)
             {
@@ -266,6 +286,7 @@ namespace PokeModelExporter.Sword
                     string slot = kv.Key, file = kv.Value.File;
                     if (file == null || file == "dummy_col" || file == "DepthBuffer" || slot == "DepthBuffer") continue;
                     if (slot.EndsWith("Probe", StringComparison.Ordinal)) { Probe(file); continue; }
+                    if (m.Shader == "SkyDefaultShader" && (slot == "SkyMap" || slot == "MaskMap")) { CubeBlob(file); continue; } // (v12)
                     bool normal = slot.StartsWith("NormalMap", StringComparison.Ordinal);
                     var tex = Load(file, normal);
                     if (tex == null) continue;
@@ -278,6 +299,13 @@ namespace PokeModelExporter.Sword
                 // (v10, stages1b) what the material's own fragment program writes to alpha (ShaderPak: the NV text the BNSH keeps):
                 // "alphaOut" 0 = the constant 0 (a premultiplied blend 5 then adds: the "_eo" glows, the fog shells' layered glow),
                 // 1 = a computed alpha (blend 5 covers what's behind: the Gym arenas' backdrop sphere, their floor's fading rim)
+                // (v12) SkyDefaultShader looks its cubes up from CenterPosition (the area's cm); the GLB's origin is the battle's centre
+                if (m.Shader == "SkyDefaultShader")
+                {
+                    data.Floats["centreLocalX"] = m.Value("CenterPositionX", 0) - origin.X * 100;
+                    data.Floats["centreLocalY"] = m.Value("CenterPositionY", 0) - origin.Y * 100;
+                    data.Floats["centreLocalZ"] = m.Value("CenterPositionZ", 0) - origin.Z * 100;
+                }
                 if (!skyMaterials.Contains(m.Name) && ProgramAlpha(read(ShaderPak(area) + "/" + m.Name + ".bnsh_fsh")) is int alphaOut) data.Floats["alphaOut"] = alphaOut;
                 mappings[m.Name] = map;
             }
@@ -389,6 +417,7 @@ namespace PokeModelExporter.Sword
             foreach (var sub in mesh.SubMeshes)
             {
                 materials.TryGetValue(sub.Material ?? "", out var m);
+                if (m != null && RawUv(m)) m = null; // (v12: the engine's water program does its own two transforms on the raw UVs)
                 float su = m?.Value("ScaleU0", 1) ?? 1, sv = m?.Value("ScaleV0", 1) ?? 1, tu = m?.Value("TranslateU0", 0) ?? 0, tv = m?.Value("TranslateV0", 0) ?? 0;
                 // (RotateUV0 is in degrees, about the UV centre: FieldDefaultShader's programs [code, wave 6] rotate (u - 0.5, v - 0.5)
                 // by RotateUV0 x pi / 180, subtract the translation, add 0.5 and scale: s = ((u-.5)cos - (v-.5)sin - Tu + .5) Su,
@@ -432,6 +461,14 @@ namespace PokeModelExporter.Sword
             foreach (var l in uvs) o.TexCoords.Add(l?.ToArray());
             return o;
         }
+
+        // (v12, stages2) The materials whose first UV set stays as stored: WaterShader's programs transform it twice (NormalMap0 /
+        // SpecularColor0 by the 0 transform, NormalMap1 by the 1 transform) [code: a_btl29_r0202_water_lake01_bld].
+        static bool RawUv(SwshModelReader.Material m) => m.Shader == "WaterShader";
+
+        // (v12, stages2) The shaders the engine draws with its own translation (PokeSim/SwshField, PokeSim/SwshFieldExtra,
+        // PokeSim/SwshLocalLight): a field made only of these is drawn as the game draws it.
+        public static readonly string[] DrawnShaders = { "FieldDefaultShader", "SkyDefaultShader", "WaterShader", "LocalLightShader", "GrassBillboardShader" };
 
         static Vector3 SafeNormal(Vector3 v) => v.LengthSquared() > 1e-12f ? Vector3.Normalize(v) : Vector3.UnitY;
     }

@@ -141,6 +141,37 @@ namespace PokeModelExporter.Formats
             return result;
         }
 
+        // (stages2, 2026-12-13) A block-compressed cube map's first mip as linear blocks, one array per face in the stored order (+x, -x,
+        // +y, -y, +z, -z; rows of blocks top first), for an engine that uploads the blocks as they are (Sword/Shield's SkyDefaultShader
+        // pictures: a 1024 BC6H sky cube and a BC4 mask cube per battle area; decoded to floats the sky alone was 75 MB). format: the
+        // BRTI format (layout 0x1A-0x20 BC1-BC7, 0x1F BC6H; type 0x05 signed). Null when it isn't block-compressed or not a cube.
+        public static byte[][] CubeBlocks(byte[] file, int index, out int size, out uint format)
+        {
+            long infoPtrs = BitConverter.ToInt64(file, 0x28);
+            int brti = (int)BitConverter.ToInt64(file, (int)infoPtrs + 8 * index);
+            format = BitConverter.ToUInt32(file, brti + 0x1C);
+            size = BitConverter.ToInt32(file, brti + 0x24);
+            int layout = (int)(format >> 8);
+            int bytesPerBlock = layout == 0x1A || layout == 0x1D ? 8 : layout >= 0x1B && layout <= 0x20 ? 16 : 0;
+            int layers = BitConverter.ToInt32(file, brti + 0x30);
+            if (bytesPerBlock == 0 || layers < 6) return null;
+            int tileMode = BitConverter.ToUInt16(file, brti + 0x12);
+            int imageSize = BitConverter.ToInt32(file, brti + 0x50);
+            int blockHeightLog2 = BitConverter.ToInt32(file, brti + 0x34) & 7;
+            long mipPtrs = BitConverter.ToInt64(file, brti + 0x70);
+            long base0 = BitConverter.ToInt64(file, (int)mipPtrs);
+            int layerStride = imageSize / layers;
+            int blocks = (size + 3) / 4, bh = blockHeightLog2;
+            while (bh > 0 && Pow2Ceil(blocks) <= (1 << bh) * 8 / 2) bh--;
+            var faces = new byte[6][];
+            for (int f = 0; f < 6; f++)
+            {
+                int at = (int)(base0 + (long)f * layerStride);
+                faces[f] = tileMode == 1 ? Slice(file, at, blocks * blocks * bytesPerBlock) : Deswizzle(file, at, blocks, blocks, bytesPerBlock, 1 << bh);
+            }
+            return faces;
+        }
+
         static int Pow2Ceil(int v) { int p = 1; while (p < v) p <<= 1; return p; }
 
         // The texture as a shader samples it: each output channel from its source (Channels). Effect masks rely on
