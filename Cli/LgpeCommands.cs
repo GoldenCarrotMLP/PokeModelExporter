@@ -20,6 +20,9 @@ using PokeModelExporter.Sword;
 //       person on it, the game's names: battle and field lists, sally, event waits, riding, face clips) and <id>_face.json
 //       (the same format: the eye atlas's UV offsets, the decal meshes' visibility).
 //   lgpe-people <lets go folder>   every person's id and whether it has a battle set
+//   lgpe-stage <lets go folder> <background, e.g. btl_N_nibi> --out <file.glb>   a battle background as a static GLB (LgpeStage)
+//   lgpe-stages <lets go folder> [--out <file.json>] [--all]   the stage list (LgpeStage.Build; the 14 Boss Rush backgrounds, --all every
+//       archive), SwshStages' format with game "lgpe"; without Sword/Shield's placement table the floors aren't measured
 // <lets go folder>: the game's folder (holding romFS/), or a games folder (Documents/PokeSim/Games: LgpeGame.FindFolder).
 static class LgpeCommands
 {
@@ -34,6 +37,25 @@ static class LgpeCommands
         var plain = rest.Where((a, i) => !a.StartsWith("--", StringComparison.Ordinal) && (i == 0 || rest[i - 1] != "--out")).ToList();
         switch (rest[0])
         {
+            case "lgpe-stage":
+            {
+                var game = Open(plain[1]);
+                var glb = LgpeStage.Export(game.Read, plain[2], Console.WriteLine) ?? throw new InvalidOperationException("no background " + plain[2]);
+                File.WriteAllBytes(Out(), glb);
+                Console.WriteLine($"{plain[2]}: {glb.Length / 1024} KB");
+                return 0;
+            }
+            case "lgpe-stages":
+            {
+                var game = Open(plain[1]);
+                var names = rest.Contains("--all") ? game.Folder("archive/background", "btl_*.gfpak").Keys.Select(Path.GetFileNameWithoutExtension).Where(n => n != "btl_sky") : LgpeStage.Backgrounds;
+                var stages = LgpeStage.Build(game.Read, names, null, Console.WriteLine);
+                foreach (var st in stages) Console.WriteLine($"lgpe:{st.Area}	{(st.Drawable ? "drawn" : "not drawn")}	{string.Join(", ", st.Shaders)}");
+                foreach (var (list, row, archive) in LgpeStage.Rows(game.Read(LgpeStage.Table))) Console.WriteLine($"row {list}.{row}	{archive ?? "-"}");
+                int o = rest.IndexOf("--out");
+                if (o >= 0) File.WriteAllText(rest[o + 1], SwshStages.ToJson(stages, game.Stamp, "lgpe", LgpeStage.ListVersion));
+                return 0;
+            }
             case "lgpe-catalog":
             {
                 var game = Open(plain[1]);

@@ -173,6 +173,26 @@ Sword/Shield's battle areas (`battle/data_table/background.prmb`: 71 areas) conv
 
 `Formats/Bntx.CubeBlocks` reads a block-compressed cube's faces without decoding them.
 
+Since version 13 a field whose preset was fitted for a signature move (`SwshLightPreset.AreaPresets`) also carries its area's own placement preset, with a `presets` blob (`presets-json`: `{"field": <the fitted one>, "own": <the placement's>}`), so an engine can draw the area as a battle stage on its own light; the stage list names the placement's preset for every area (`SwshStages` 5).
+
+**Let's Go Pikachu / Eevee's battle backgrounds** (`archive/background/btl_<N|F>_<name>.gfpak`, listed by `battle/data_table/beluga_background.prmb`) convert with `LgpeStage` (`Runtime/Sword/LgpeStage.cs`):
+
+| Command | Writes |
+|---|---|
+| `lgpe-stage <lets go folder> <background> --out <file.glb>` | one background as a static GLB: its model through its bones, every texture slot as an image, the game's material parameters in each material's `extras` (as the field GLBs), and `lightX/Y/Z`: the direction of the light set the material names (`LightSetNo`), from `field/draw_env/default/EnvDirLight<n>.gfblt`. UVs stay as stored. Example: `pokemodelexporter lgpe-stage "<games>" btl_N_nibi --out nibi.glb` |
+| `lgpe-stages <lets go folder> [--out <stages.json>] [--all]` | the stage list in `swsh-stages`' format with `"game": "lgpe"` and ids `lgpe:<archive>` (the Gyms, the Elite Four, the Champion and Silph Co.; `--all`: every archive), plus the background table's rows (which archive each row names) |
+
+What the files hold, as read:
+- The background is centred on its own origin; there is no per-background placement or camera.
+- Let's Go has no time-of-day presets. `field/draw_env/<default|dungeon|room|test>/` holds four light sets (`EnvDirLight0-3`, `EnvAmbLight0-3`), each a direction, a colour and an intensity (`LgpeStage.ReadLight`).
+- `beluga_background.prmb`: two lists of 45 rows (the battle backgrounds, then the `btl_F_*` field variants). Each row has a name hash, a Japanese label, and its archive, model and clip-config paths (`LgpeStage.Rows`).
+- The materials are toon shaders (FieldObjectShader and its `_room` / `_Emission` variants, FieldDefaultShader, FieldBattleShader01, FieldCliffShader01, FieldRockShader, FieldGrassShader01/02/05, FieldTreeShader01/04, FieldWaterShader01/02). Their light is baked in the vertex colours and in a toon table (`ShadowToonTable` / `lightToonTable`) sampled by `dot(N, -L) x 0.5 + 0.5`, lerping from `Shadow_Color` to white; there are no probes. Each material's compiled program is in the archive (`<material>.bnsh_fsh`, NV text).
+- The formulas as translated:
+  - **FieldObjectShader** (and `_room`, `_Emission`, FieldDefaultShader): colour = `Texture01` x light x vertex colour. TextureBlendType 1 adds `Texture02` x its alpha; type 2 multiplies by `lerp(1, Texture02, its alpha)`. `_Emission` adds `HighlightMap.r` x `Reflection_tex`, looked up from the view direction. The rim is `saturate((saturate(1 - N.V) - Min) / (Max - Min))` x `Strength` x `RimColor`.
+  - **FieldBattleShader01** (the battle ground): two grounds, each `lerp(Tex01, Tex02, BlendTex(uv x 0.3))` plus its rim x its `HighlightMap` alpha, mixed by the vertex alpha.
+  - **FieldTreeShader04** (additive, no vertex colour): the leaves plus a dark shading map on the second UV set, plus the rim, plus `Shadow_Color x (1 - a view-and-light term)`.
+- Every colour ends as `lerp(c, c x OnGameColor, OnGameColorVal)`. Alpha = the texture alpha x the vertex alpha x `Transparent` x `OnGameAlpha`, discarded at or under `DiscardValuie`.
+
 ## Code
 
 - `Runtime/`: engine-independent C# library (no dependencies, C# 9 / .NET Standard 2.1 compatible). Also usable as a Unity package (`package.json`). Entry points: `SvExporter` (Dex number -> GLB + actor manifest, in one call), `SvPersonal` (species mapping), `WwiseSounds` (event -> sound data). Other games: `Runtime/Sword` (Sword/Shield: `SwshGame`, `SwshModelExport`; Let's Go Pikachu / Eevee, read with Sword/Shield's readers: `LgpeGame`, `LgpeModelExport`, `LgpePeople`), `Runtime/Ctr` (Ultra Sun/Moon: `CtrPokemon`, `UsumPeople`, `CtrSound`, `UsumTrainerImport`), `Runtime/Scarlet/ZaPeople` (Legends Z-A people; its Pokémon go through `SvExporter`), `Runtime/Masters` (Pokémon Masters EX's trainers: `MastersGame`, `Lmd`, `MastersPeople`; its textures through `Runtime/Formats/Ktx` and `Etc2`).

@@ -30,7 +30,7 @@ namespace PokeModelExporter.Sword
     // place a battle uses is measured on the models (Measure).
     public static class SwshStages
     {
-        public const int Version = 4; // bump when the list's content changes (its cache stamp; 4 (stages2): the sky, water, local-light and grass-billboard shaders drawn (SwshField.DrawnShaders); 3 (stages1c round 6): the Tower's preset its own fel_178; 2 (stages1b): "trainerReach" / "trainerDistance")
+        public const int Version = 5; // bump when the list's content changes (its cache stamp; 5 (stages3): every stage on its own placement preset; 4 (stages2): the sky, water, local-light and grass-billboard shaders drawn (SwshField.DrawnShaders); 3 (stages1c round 6): the Tower's preset its own fel_178; 2 (stages1b): "trainerReach" / "trainerDistance")
         public const string Background = "battle/data_table/background.prmb";
         public const string PlaceNames = "message/English/common/place_name_indirect";
 
@@ -159,8 +159,10 @@ namespace PokeModelExporter.Sword
             // ---- Light ----
             var placement = SwshLightPreset.Placement(read, s.Area);
             if (placement != null) { s.GamePreset = placement.Value.Own; s.Twin = placement.Value.Twin; }
-            if (SwshLightPreset.AreaPresets.TryGetValue(s.Area, out int chosen)) { s.Preset = chosen; s.PresetFrom = "chosen"; }
-            else if (placement != null) { s.Preset = placement.Value.Own; s.PresetFrom = "placement"; }
+            // (v5, stages3) the battle stage takes the area's own placement preset everywhere (owner 2026-12-13: the island meadow on its
+            // fel_308); a fitted one (SwshLightPreset.AreaPresets) stays the signature-move field's, carried beside it (SwshField 13)
+            if (placement != null) { s.Preset = placement.Value.Own; s.PresetFrom = "placement"; }
+            else if (SwshLightPreset.AreaPresets.TryGetValue(s.Area, out int chosen)) { s.Preset = chosen; s.PresetFrom = "chosen"; }
 
             // ---- Name ----
             foreach (var key in NameKeys(s.Area))
@@ -215,7 +217,7 @@ namespace PokeModelExporter.Sword
         // Pokemon by the medium size column, the two trainers; doubles: the four Pokemon; the Dynamax giants' column, 16.6 m out) the
         // floor's height (the highest floor up to 2 m over the centre's level) and any wall within 2 m over it; the waiting camera's
         // eye over the floor and its view of each Pokemon clear of walls.
-        static void Measure(Stage s, List<SwshModelReader.Result> parts, SwshStage table)
+        internal static void Measure(Stage s, List<SwshModelReader.Result> parts, SwshStage table)
         {
             var turn = Matrix4x4.CreateRotationY(-s.Turn * (float)Math.PI / 180);
             var tris = new List<Vector3>();  // floors
@@ -371,17 +373,18 @@ namespace PokeModelExporter.Sword
         // "gamePreset", "twin", "models", "shaders", "drawable", "centre": [x, y, z], "centreFrom", "turn", "box": [min, max],
         // "triangles", "trainerReach", "trainerDistance" (stages1b), "floor": {place: height or null}, "issues": [{"kind", "place", "m"}]}]};
         // metres and degrees in the game's axes.
-        public static string ToJson(List<Stage> stages, string stamp)
+        // (stages3) game: "lgpe" for Let's Go's backgrounds (LgpeStages: ids "lgpe:<archive>", version LgpeStages.Version)
+        public static string ToJson(List<Stage> stages, string stamp, string game = "swsh", int version = Version)
         {
             var w = new JsonWriter(indent: false);
-            w.BeginObject().Name("version").Value(Version).Name("game").Value("swsh").Name("stamp").Value(stamp);
+            w.BeginObject().Name("version").Value(version).Name("game").Value(game).Name("stamp").Value(stamp);
             w.Name("groundPresets").BeginObject();
             foreach (var kv in GroundPresets(stages).OrderBy(x => x.Key, StringComparer.Ordinal)) w.Name(kv.Key).Value(kv.Value);
             w.EndObject();
             w.Name("stages").BeginArray();
             foreach (var s in stages)
             {
-                w.BeginObject().Name("id").Value("swsh:" + s.Area).Name("area").Value(s.Area).Name("bg").Value(s.Id).Name("ground").Value(s.Ground)
+                w.BeginObject().Name("id").Value(game + ":" + s.Area).Name("area").Value(s.Area).Name("bg").Value(s.Id).Name("ground").Value(s.Ground)
                     .Name("naturePower").Value(s.NaturePower);
                 w.Name("params").BeginArray(); foreach (var p in s.Params ?? new int[0]) w.Value(p); w.EndArray();
                 w.Name("name").Value(s.Name).Name("nameLabel").Value(s.NameLabel)

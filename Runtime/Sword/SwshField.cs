@@ -34,7 +34,7 @@ namespace PokeModelExporter.Sword
     // extras (GlbWriter: {"blobs": {texture: {"view", "size", "mips"}}}; each mip's 6 faces in order, rows top first).
     public static class SwshField
     {
-        public const int Version = 12; // bump when the output changes (FxModels' cache stamp for fields; 12 (stages2, 2026-12-13): the other shaders' materials for the engine's own translations (SkyDefaultShader's sky and mask cubes as block blobs and its centre from the battle's, WaterShader's UVs left raw); 11 (stages1c round 6, 2026-12-13): the Battle Tower carries its own preset fel_178 in place of the fitted fel_190; 10 (stages1b, 2026-12-13): each material's program alpha ("alphaOut", ProgramAlpha) for the Gym arenas' and the White hall's backdrop; 9 (stages1a, 2026-12-13): every area's own light preset from its placement, the areas whose models are named otherwise (ModelFiles), and z87's time-of-day probes (written since z87, requested then); 8: + the eg_land03 landing camera blob, wave 7 field2; 2: the sky; 3: no metal; 4: unlit glass; 5: glass a quarter; 6: game parameters + probes for PokeSim/SwshField; 7: light presets fel_190 / fel_999 and the landing camera eg_land01 as JSON blobs, wave 7 field)
+        public const int Version = 13; // bump when the output changes (FxModels' cache stamp for fields; 13 (stages3, 2026-12-13): a field with a fitted preset also carries its own placement's ("presets" blob) for the battle stage; 12 (stages2, 2026-12-13): the other shaders' materials for the engine's own translations (SkyDefaultShader's sky and mask cubes as block blobs and its centre from the battle's, WaterShader's UVs left raw); 11 (stages1c round 6, 2026-12-13): the Battle Tower carries its own preset fel_178 in place of the fitted fel_190; 10 (stages1b, 2026-12-13): each material's program alpha ("alphaOut", ProgramAlpha) for the Gym arenas' and the White hall's backdrop; 9 (stages1a, 2026-12-13): every area's own light preset from its placement, the areas whose models are named otherwise (ModelFiles), and z87's time-of-day probes (written since z87, requested then); 8: + the eg_land03 landing camera blob, wave 7 field2; 2: the sky; 3: no metal; 4: unlit glass; 5: glass a quarter; 6: game parameters + probes for PokeSim/SwshField; 7: light presets fel_190 / fel_999 and the landing camera eg_land01 as JSON blobs, wave 7 field)
 
         public sealed class Info
         {
@@ -334,7 +334,18 @@ namespace PokeModelExporter.Sword
             try
             {
                 if (SwshLightPreset.AreaPreset(read, area) is int preset)
+                {
                     for (int time = 0; time < 5; time++) Json($"light:fel_{preset:D3}_{time:D2}", "light-json", SwshLightPreset.ReadJson(read, preset, time));
+                    // (v13, stages3) an area whose field keeps a fitted preset (SwshLightPreset.AreaPresets: the signature-move fields) carries
+                    // its own placement's too, for the battle stage (owner 2026-12-13: the island meadow a_btl53_wr02 on its own fel_308,
+                    // Surging Strikes keeps fel_150); "presets": {"field": the fitted one, "own": the placement's}
+                    int? own = SwshLightPreset.Placement(read, area)?.Own;
+                    if (own is int o && o != preset)
+                    {
+                        for (int time = 0; time < 5; time++) Json($"light:fel_{o:D3}_{time:D2}", "light-json", SwshLightPreset.ReadJson(read, o, time));
+                        Json("presets", "presets-json", $"{{\"field\":{preset},\"own\":{o}}}");
+                    }
+                }
                 Json($"light:fel_{SwshLightPreset.Dynamax:D3}_00", "light-json", SwshLightPreset.ReadJson(read, SwshLightPreset.Dynamax, 0));
             }
             catch (Exception e) { inf.Notes.Add("light presets: " + e.Message); }
@@ -406,7 +417,7 @@ namespace PokeModelExporter.Sword
 
         // The mesh through its bone (positions, normals, tangents), each submesh its own vertices with its material's UV
         // transform on the first UV set (ScaleU0 / ScaleV0 / TranslateU0 / TranslateV0 / RotateUV0, about the UV origin).
-        static MeshData Split(MeshData mesh, Matrix4x4 bind, Dictionary<string, SwshModelReader.Material> materials)
+        internal static MeshData Split(MeshData mesh, Matrix4x4 bind, Dictionary<string, SwshModelReader.Material> materials)
         {
             var o = new MeshData { Name = mesh.Name };
             var pos = new List<Vector3>();
