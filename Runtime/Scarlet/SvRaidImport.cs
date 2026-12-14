@@ -22,11 +22,16 @@ namespace PokeModelExporter.Scarlet
         readonly Func<string, byte[]> _read;
         readonly Func<int, int, string> _speciesName;  // national dex, form -> Showdown id (null = unknown)
         readonly Func<int, string> _moveName;          // move number -> Showdown move name (null = unknown)
+        readonly Func<int, int> _national;             // the game's internal species number (DevID) -> national dex (0 = none)
         readonly Dictionary<string, BfbsSchema> _schemas = new Dictionary<string, BfbsSchema>();
         public readonly List<string> Log = new List<string>();
 
-        public SvRaidImport(Func<string, byte[]> read, Func<int, int, string> speciesName, Func<int, string> moveName)
+        // national: the DevID enum's numbers are the game's internal species numbers, not the National Dex's for most of Gen 9
+        // (SvPersonal's mapping; 2026-12-13, owner "Fix it": the 1-star list had Lokix, Glimmora and Iron Valiant where the
+        // game has Nymble and its kin). Null = the number as it is.
+        public SvRaidImport(Func<string, byte[]> read, Func<int, int, string> speciesName, Func<int, string> moveName, Func<int, int> national = null)
         {
+            _national = national ?? (n => n);
             _read = read;
             _speciesName = speciesName;
             _moveName = moveName;
@@ -78,8 +83,10 @@ namespace PokeModelExporter.Scarlet
                         var desc = Obj(info, "bossDesc");
                         if (para == null || desc == null) continue;
                         string dev = Str(para, "devId");
-                        if (!EnumNumber(schema, dev, out long national) || national <= 0) continue;
-                        string species = _speciesName((int)national, (int)Num(para, "formId"));
+                        if (!EnumNumber(schema, dev, out long internalNo) || internalNo <= 0) continue;
+                        int national = _national((int)internalNo);
+                        if (national <= 0) continue;
+                        string species = _speciesName(national, (int)Num(para, "formId"));
                         if (species == null) continue;
                         var boss = new Dictionary<string, object>
                         {
@@ -144,8 +151,10 @@ namespace PokeModelExporter.Scarlet
             foreach (var row in Values(root))
             {
                 var d = row as Dictionary<string, object>;
-                if (!EnumNumber(schema, Str(d, "monsno"), out long national) || national <= 0) continue;
-                string species = _speciesName((int)national, (int)Num(d, "formno"));
+                if (!EnumNumber(schema, Str(d, "monsno"), out long internalNo) || internalNo <= 0) continue;
+                int national = _national((int)internalNo);
+                if (national <= 0) continue;
+                string species = _speciesName(national, (int)Num(d, "formno"));
                 if (species == null || result.ContainsKey(species)) continue;
                 if (d == null || !d.TryGetValue("scale", out var v) || !double.TryParse(v?.ToString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double scale) || scale <= 0) continue;
                 result[species] = scale;

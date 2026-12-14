@@ -27,6 +27,7 @@ namespace PokeModelExporter.Scarlet
     {
         public const string TrdataPath = "world/data/trainer/trdata/trdata_array.bin";
         public const string TrtypePath = "world/data/trainer/trtype/trtype_array.bin";
+        public const string TrenvPath = "world/data/trainer/trenv/trenv_array.bin";
 
         readonly Func<string, byte[]> _read;
         readonly Func<int, int, string> _speciesName;  // national dex, form -> Showdown species name (null = unknown)
@@ -96,7 +97,7 @@ namespace PokeModelExporter.Scarlet
         // One common message file's lines in order (empty when the game lacks it).
         List<GameText.Line> Lines(string file)
         {
-            string prefix = $"message/dat/{_language}/common/{file}";
+            string prefix = $"message/dat/{_language}/" + (file.Contains("/") ? file : "common/" + file);
             var dat = _read(prefix + ".dat");
             if (dat == null) { Log.Add($"no {prefix}.dat"); return new List<GameText.Line>(); }
             return GameText.Read(dat, _read(prefix + ".tbl"));
@@ -121,6 +122,7 @@ namespace PokeModelExporter.Scarlet
             var names = Text("trname");
             var classes = Text("trtype");
             var lines = Text("trmsg");
+            var openers = Openers();
             var items = Lines("itemname");
             var abilities = Lines("tokusei");
 
@@ -209,6 +211,8 @@ namespace PokeModelExporter.Scarlet
                 var said = new Dictionary<string, object>();
                 foreach (var (key, suffix) in new[] { ("start", "FIGHT_START"), ("lose", "FIGHT_LOSE"), ("after", "FIGHT_AFTER"), ("popup", "FIGHT_POPUP") })
                     if (lines.TryGetValue($"TRID_{id.ToUpperInvariant()}_TRMSG_{suffix}", out var line) && !string.IsNullOrEmpty(line)) said[key] = line;
+                // (trmsg has no start line for the bosses: their opener is the battle's own talk, below)
+                if (!said.ContainsKey("start") && Opener(openers, id) is string opener) said["start"] = opener;
                 var ai = new List<string>();
                 foreach (var (flag, word) in new[] { ("aiBasic", "basic"), ("aiHigh", "high"), ("aiExpert", "expert"), ("aiDouble", "double"), ("aiRaid", "raid"), ("aiWeak", "weak") })
                     if (Bool(t, flag)) ai.Add(word);
@@ -232,6 +236,40 @@ namespace PokeModelExporter.Scarlet
             Log.Add($"trdata: {trainers.Count} trainers, {pokemon} Pokemon ({unknownSpecies} unknown species, {unknownMoves} unknown moves, {unknownItems} unknown items, {unknownAbilities} unknown abilities)");
             if (unknownItemNames.Count > 0) Log.Add("items Showdown doesn't know: " + string.Join(", ", unknownItemNames));
             return new Dictionary<string, object> { ["format"] = 1L, ["game"] = "sv", ["trainers"] = trainers };
+        }
+
+        // The line a trainer says as their battle starts (owner 2026-12-13, "Use a pre-battle line"): the battle's talk table
+        // (world/data/trainer/trenv: per battle id its talk events, each with the condition that plays it) names an event
+        // ee_bk_<x> for StartCheck, the battle's start; its text is msg_btl_talk_<x> in the script text btl_talk. By battle
+        // id -> the line; the ids match the trainers' (gym_mushi_leader_01), or add "_01" (rival_07_hono_01), or lose
+        // "_strong" (sister_01_03_strong's), or split the starter (rival_02_01kusa -> rival_02_01_kusa). Silent elsewhere.
+        Dictionary<string, string> Openers()
+        {
+            var result = new Dictionary<string, string>(StringComparer.Ordinal);
+            var talk = Text("script/btl_talk");
+            foreach (var row in Values(Decode(TrenvPath).root))
+            {
+                if (!(row is Dictionary<string, object> t) || !(Str(t, "trEnvId") is string env)) continue;
+                foreach (var kv in t.Where(k => k.Key.StartsWith("talkData", StringComparison.Ordinal))
+                    .OrderBy(k => int.TryParse(k.Key.Substring(8), out int n) ? n : 99))
+                {
+                    var data = kv.Value as Dictionary<string, object>;
+                    string ev = Str(data, "eventName");
+                    if (Str(data, "category") != "StartCheck" || ev == null || !ev.StartsWith("ee_bk_", StringComparison.Ordinal)) continue;
+                    if (talk.TryGetValue("msg_btl_talk_" + ev.Substring(6), out var line) && !string.IsNullOrEmpty(line)) result[env] = line;
+                    break;
+                }
+            }
+            Log.Add($"trenv: {result.Count} battle openers");
+            return result;
+        }
+
+        static string Opener(Dictionary<string, string> openers, string id)
+        {
+            var split = System.Text.RegularExpressions.Regex.Replace(id, @"(\d)(kusa|hono|mizu)$", "$1_$2");
+            foreach (var key in new[] { id, id + "_01", id.EndsWith("_strong", StringComparison.Ordinal) ? id.Substring(0, id.Length - 7) : null, split })
+                if (key != null && openers.TryGetValue(key, out var line)) return line;
+            return null;
         }
 
         static List<object> Stats(Dictionary<string, object> d)

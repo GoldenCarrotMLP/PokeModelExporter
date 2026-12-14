@@ -150,9 +150,18 @@ public static class GameDataCommands
                     if (num > 0 && name != null && !moves.ContainsKey(num) && !mv.Name.StartsWith("max", StringComparison.Ordinal)) moves[num] = name;
                 }
             }
+            // (DevID is the game's internal species number: mapped through its own personal table, as the trainers)
+            var personal = new SvPersonal(archive.Read(SvPersonal.Path), SvPersonal.FieldShift(SvCatalog.Open(archive.Read)?.Game));
+            var nationalOf = new Dictionary<int, int>();
+            for (int national = 1; national <= 1025; national++)
+            {
+                int internalNo = personal.CatalogSpecies(national, 0);
+                if (internalNo > 0 && !nationalOf.ContainsKey(internalNo)) nationalOf[internalNo] = national;
+            }
             var import = new SvRaidImport(archive.Read,
                 (national, form) => ids.TryGetValue((national, form), out var id) ? id : ids.TryGetValue((national, 0), out var baseId) ? baseId : null,
-                move => moves.TryGetValue(move, out var name) ? name : null);
+                move => moves.TryGetValue(move, out var name) ? name : null,
+                internalNo => nationalOf.TryGetValue(internalNo, out int nat) ? nat : 0);
             var result = import.Run();
             string outFile = Path.GetFullPath(rest[o + 1]);
             Directory.CreateDirectory(Path.GetDirectoryName(outFile));
