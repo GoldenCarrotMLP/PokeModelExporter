@@ -25,8 +25,9 @@ namespace PokeModelExporter.Sword
     // in no colour pass, its SkipMainRendering flag) are left out.
     public static class LgpeStage
     {
-        public const int Version = 3; // bump when the output changes (the stage's cache stamp; 2 (stages3b): + the battle sky btl_sky;
-                                      // 3 (lgpefix, 2026-12-14): the sky only on the backgrounds the table marks outdoor, SkyBackgrounds)
+        public const int Version = 4; // bump when the output changes (the stage's cache stamp; 2 (stages3b): + the battle sky btl_sky;
+                                      // 3 (lgpefix, 2026-12-14): the sky only on the backgrounds the table marks outdoor, SkyBackgrounds;
+                                      // 4 (stages-lgpe3): each material's "alphaSoft")
         public const string Sky = "btl_sky";
         public const string Table = "battle/data_table/beluga_background.prmb";
         public static string Archive(string name) => $"archive/background/{name}.gfpak";
@@ -142,6 +143,11 @@ namespace PokeModelExporter.Sword
                     if (decoded.TryGetValue(key, out var t) && (t.Format & 0xFF) == 0x06) data.Floats["srgb:" + kv.Key] = 1;
                     data.Floats["wrap:" + kv.Key] = kv.Value.WrapU;
                 }
+                // (stages-lgpe3) how soft the card's alpha is: float "alphaSoft", the share of its Texture01's visible texels (alpha over 8%) whose
+                // alpha is under 92%. Cut-out cards (the trees, the hills) are a few % (their edges); soft cards (the forest's light shafts) most
+                // of it. PokeSim gives the cut-out ones' half-clear edges no depth (LgpeField's LGPE_EDGEDEPTH).
+                if (m.Textures.TryGetValue("Texture01", out var alphaTex) && decoded.TryGetValue(alphaTex.File, out var at01) && at01.Rgba != null)
+                    data.Floats["alphaSoft"] = AlphaSoft(Bntx.Mapped(at01));
                 // the fallback's picture (glTFast): the first colour map the shader family names
                 foreach (var slot in new[] { "Texture01", "Ground00Tex01", "CliffTex01", "Rock_tex", "TextureMap01", "WaterNetTex01" })
                     if (map.Maps.TryGetValue(slot, out var png)) { map.BaseColorTexture = png; break; }
@@ -152,6 +158,19 @@ namespace PokeModelExporter.Sword
             }
             foreach (var n in notes) log?.Invoke($"{name}: {n}");
             return GlbWriter.Write(combined, textures, mat => mappings.TryGetValue(mat.Name, out var mm) ? mm : new MaterialMapping());
+        }
+
+        static float AlphaSoft(byte[] rgba)
+        {
+            int seen = 0, soft = 0;
+            for (int i = 3; i < rgba.Length; i += 4)
+            {
+                int a = rgba[i];
+                if (a <= 20) continue;
+                seen++;
+                if (a < 235) soft++;
+            }
+            return seen == 0 ? 0 : (float)Math.Round(soft / (double)seen, 3);
         }
 
         // A static switch holding an integer (the files keep some as the integer's bits read as a float: LightSetNo 2 = 2.8E-45).
