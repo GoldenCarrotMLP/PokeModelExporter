@@ -30,10 +30,12 @@ namespace PokeModelExporter.Sword
         // kept so the fields these looks were fitted on don't change [fit]. The Battle Tower's fel_190 is the one the placement
         // holding the tower's doors names (a_bt0101 / a_c0301_i0201's zone); a_bt0110's own placement names fel_178 (+ its twin
         // fel_478): another light set (a blue key light 0.09 / 0.30 / 0.73 x 3.5 where fel_190's is a warm 0.86 / 0.41 / 0.33 x 7),
-        // the same bloom threshold at noon (0.789832, the measured one). The owner decides which the Tower takes.
+        // the same bloom threshold at noon (0.789832, the measured one). Since stages1c round 6 the Tower takes its own fel_178 (owner "Build
+        // it": measured against the owner's footage, its floor's deep blue).
         public static readonly Dictionary<string, int> AreaPresets = new Dictionary<string, int>
         {
-            ["a_bt0110"] = 190, ["a_c0301_i0210"] = 190, ["a_bt0101"] = 190,
+            // (stages1c round 6, owner 2026-12-13 "Build it": the Battle Tower takes its own placement's fel_178, as every other area;
+            // fel_190, fitted in wave 7 before the placements were read, is no longer any battle area's)
             // (wave 7, sigfield: the signature-move footage's areas, by the overworld zone each battle area belongs to [data: the zone's
             // placement names it]: Galar Mine a_d0201 fel_009, the Isle of Armor a_wr0201 fel_150; their own placements name fel_309 /
             // fel_308)

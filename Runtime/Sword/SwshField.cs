@@ -34,7 +34,7 @@ namespace PokeModelExporter.Sword
     // extras (GlbWriter: {"blobs": {texture: {"view", "size", "mips"}}}; each mip's 6 faces in order, rows top first).
     public static class SwshField
     {
-        public const int Version = 10; // bump when the output changes (FxModels' cache stamp for fields; 10 (stages1b, 2026-12-13): each material's program alpha ("alphaOut", ProgramAlpha) for the Gym arenas' and the White hall's backdrop; 9 (stages1a, 2026-12-13): every area's own light preset from its placement, the areas whose models are named otherwise (ModelFiles), and z87's time-of-day probes (written since z87, requested then); 8: + the eg_land03 landing camera blob, wave 7 field2; 2: the sky; 3: no metal; 4: unlit glass; 5: glass a quarter; 6: game parameters + probes for PokeSim/SwshField; 7: light presets fel_190 / fel_999 and the landing camera eg_land01 as JSON blobs, wave 7 field)
+        public const int Version = 11; // bump when the output changes (FxModels' cache stamp for fields; 11 (stages1c round 6, 2026-12-13): the Battle Tower carries its own preset fel_178 in place of the fitted fel_190; 10 (stages1b, 2026-12-13): each material's program alpha ("alphaOut", ProgramAlpha) for the Gym arenas' and the White hall's backdrop; 9 (stages1a, 2026-12-13): every area's own light preset from its placement, the areas whose models are named otherwise (ModelFiles), and z87's time-of-day probes (written since z87, requested then); 8: + the eg_land03 landing camera blob, wave 7 field2; 2: the sky; 3: no metal; 4: unlit glass; 5: glass a quarter; 6: game parameters + probes for PokeSim/SwshField; 7: light presets fel_190 / fel_999 and the landing camera eg_land01 as JSON blobs, wave 7 field)
 
         public sealed class Info
         {
