@@ -26,8 +26,8 @@ namespace PokeModelExporter.Scarlet
     // cache packs are the fields'. Ids "sv:<scene>".
     public static class SvStage
     {
-        public const int Version = 2;     // bump when the GLB changes (the stage's cache stamp; 2 (stages5): svstage.json's "mainLight", Z-A's arenas)
-        public const int ListVersion = 2; // bump when the list's content changes (2 (stages5): Z-A's arenas, the schoolyard's court)
+        public const int Version = 3;     // bump when the GLB changes (the stage's cache stamp; 3 (stages5c): the sushi hall without its platter; 2 (stages5): svstage.json's "mainLight", Z-A's arenas)
+        public const int ListVersion = 3; // bump when the list's content changes (3 (stages5c): the sushi hall re-measured; 2 (stages5): Z-A's arenas, the schoolyard's court)
         public const string Prefix = "sv_", ZaPrefix = "za_";
         public const string MasterSet = "env/master/master/master.trlgt";
 
@@ -75,7 +75,9 @@ namespace PokeModelExporter.Scarlet
             new Room { Game = "za", Scene = "ba_battle_area_0491_01", Light = "env_t4_sp03", Centre = Vector3.Zero, Why = "the arena's origin (t4_sp03)" },
             new Room { Game = "za", Scene = "ba_battle_area_0383_01", Light = "env_t4_sp04", Centre = Vector3.Zero, Why = "the arena's origin (t4_sp04, magma)" },
             new Room { Game = "za", Scene = "ba_battle_area_0382_01", Light = "env_t4_sp05", Centre = new Vector3(0, 160, 0), Why = "the arena's origin (t4_sp05, water: the scene places it 160 m up)" },
-            new Room { Game = "za", Scene = "ba_battle_area_0952_01", Light = "env_t4_sp06", Centre = Vector3.Zero, Why = "the arena's origin (t4_sp06)" },
+            // (stages5c, coordinator 2026-12-14: without its giant sushi platter, which a sushi_replace01 sub-scene swaps in for an event; at
+            // the hall's middle it hid the foe)
+            new Room { Game = "za", Scene = "ba_battle_area_0952_01", Light = "env_t4_sp06", Centre = Vector3.Zero, Why = "the arena's origin (t4_sp06)", Skip = new[] { "t4_sp06_sushi" } },
         };
 
         public static string IdOf(SwshStages.Stage s) =>
