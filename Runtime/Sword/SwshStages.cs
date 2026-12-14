@@ -30,7 +30,7 @@ namespace PokeModelExporter.Sword
     // place a battle uses is measured on the models (Measure).
     public static class SwshStages
     {
-        public const int Version = 6; // bump when the list's content changes (its cache stamp; 6 (stage review 2026-12-14): the areas' _90 / _91 parts measured too (SwshField 14: the Isle of Armor towers' floor reaches the court rule's 11 m); 5 (stages3): every stage on its own placement preset; 4 (stages2): the sky, water, local-light and grass-billboard shaders drawn (SwshField.DrawnShaders); 3 (stages1c round 6): the Tower's preset its own fel_178; 2 (stages1b): "trainerReach" / "trainerDistance")
+        public const int Version = 7; // bump when the list's content changes (its cache stamp; 7 (stage review 2026-12-14): the sand-pad seas turned 270 (Turns) and the trainers' reach on land where an area has water (WaterShader); 6 (stage review 2026-12-14): the areas' _90 / _91 parts measured too (SwshField 14: the Isle of Armor towers' floor reaches the court rule's 11 m); 5 (stages3): every stage on its own placement preset; 4 (stages2): the sky, water, local-light and grass-billboard shaders drawn (SwshField.DrawnShaders); 3 (stages1c round 6): the Tower's preset its own fel_178; 2 (stages1b): "trainerReach" / "trainerDistance")
         public const string Background = "battle/data_table/background.prmb";
         public const string PlaceNames = "message/English/common/place_name_indirect";
 
@@ -44,6 +44,13 @@ namespace PokeModelExporter.Sword
             ["a_t0701_g0110"] = 90, ["a_t0701_g0210"] = 90, ["a_c0101_g0210"] = 90, ["a_c0201_g0210"] = 90,
             ["a_pl0110"] = 90, ["a_pl0120"] = 90, ["a_btl35_vs01"] = 90, ["a_btl36_vs02"] = 90,
             ["a_btl23_t0802"] = 270,
+            // (stage review 2026-12-14, owner: "the pokemon are supposed to be on the piece of land rather than in the middle of the water
+            // body") Route 9's bay and the two seas built from it (the Isle of Armor sea, the Crown Tundra ice floes) carry the battle's
+            // two sand pads at the centre [files: "sand_B" / "sand_b" (rock02 / sand01 / sandsnow01) over area x 189.2 .. 210, z 194.7 ..
+            // 205.2, their foam rings "wabe_b3" (x 189.2 .. 200) and "wabe_b4" (x 200.4 .. 209.4)]: side by side along the area's x, so
+            // the court runs along x (the default placement's Pokemon at 2-2.5 m and trainers at 5.8 m stand on them). No placement,
+            // offset or turn in the files says which end is the player's; 270 stands the player on the larger pad [fit].
+            ["a_btl21_r0902"] = 270, ["a_btl77_wr02"] = 270, ["a_btl76_wr03"] = 270,
         };
 
         public sealed class Stage
@@ -222,6 +229,7 @@ namespace PokeModelExporter.Sword
             var turn = Matrix4x4.CreateRotationY(-s.Turn * (float)Math.PI / 180);
             var tris = new List<Vector3>();  // floors
             var walls = new List<Vector3>(); // the floors that hide what's behind them
+            var land = new List<Vector3>();  // (stage review 2026-12-14) the floors that aren't water (WaterShader)
             var min = new Vector3(float.MaxValue);
             var max = new Vector3(float.MinValue);
             foreach (var r in parts)
@@ -229,6 +237,7 @@ namespace PokeModelExporter.Sword
                 var world = GlbWriter.WorldMatrices(r.Model);
                 var floor = new HashSet<string>(r.Materials.Where(Floor).Select(m => m.Name), StringComparer.Ordinal);
                 var wall = new HashSet<string>(r.Materials.Where(Wall).Select(m => m.Name), StringComparer.Ordinal);
+                var water = new HashSet<string>(r.Materials.Where(m => m.Shader == "WaterShader").Select(m => m.Name), StringComparer.Ordinal);
                 foreach (var mesh in r.Model.Meshes)
                 {
                     int at = r.Model.Nodes.FindIndex(x => x.Name == mesh.Name);
@@ -242,19 +251,20 @@ namespace PokeModelExporter.Sword
                                 var a = p[sub.Indices[i]]; var b = p[sub.Indices[i + 1]]; var c = p[sub.Indices[i + 2]];
                                 tris.Add(a); tris.Add(b); tris.Add(c);
                                 if (wall.Contains(sub.Material)) { walls.Add(a); walls.Add(b); walls.Add(c); }
+                                if (!water.Contains(sub.Material)) { land.Add(a); land.Add(b); land.Add(c); }
                             }
                 }
             }
             s.BoxMin = min;
             s.BoxMax = max;
             s.Triangles = tris.Count / 3;
-            MeasurePlaces(s, tris, walls, table);
+            MeasurePlaces(s, tris, walls, table, land.Count < tris.Count ? land : null);
         }
 
         // (stages4) The battle's places measured on the floor triangles (tris) and the solid ones (walls), in the battle's frame (the
         // centre at the origin, its +z towards the player's side): Measure's for Sword/Shield's and Let's Go's models, SvStage's for
         // Scarlet/Violet's rooms.
-        internal static void MeasurePlaces(Stage s, List<Vector3> tris, List<Vector3> walls, SwshStage table)
+        internal static void MeasurePlaces(Stage s, List<Vector3> tris, List<Vector3> walls, SwshStage table, List<Vector3> land = null)
         {
             if (table == null) return;
             var places = new List<(string Name, Vector3 At)>();
@@ -302,6 +312,25 @@ namespace PokeModelExporter.Sword
                 return reached;
             }
             s.TrainerReach = Math.Min(Reach(-1, 1), Reach(1, -1));
+            // (stage review 2026-12-14) where the area has water, the trainers stand on land: the land's reach from the Pokemon's own
+            // spot outwards, when it holds at least Sword/Shield's trainer spot (the sand-pad seas: 8-10 m); else as before (the Wild
+            // Area's shallows: water all round)
+            if (land != null)
+            {
+                float LandReach(float x, float sign)
+                {
+                    float reached = 0;
+                    for (float d = 2.5f; d <= Court + 0.001f; d += 0.25f)
+                    {
+                        var f = Vertical(land, x, sign * d).Where(y => y <= 2f).DefaultIfEmpty(float.NaN).Max();
+                        if (float.IsNaN(f) || Math.Abs(f) > 0.3f) break;
+                        reached = d;
+                    }
+                    return reached;
+                }
+                float onLand = Math.Min(LandReach(-1, 1), LandReach(1, -1));
+                if (onLand >= GameTrainer + 1) s.TrainerReach = onLand;
+            }
             s.TrainerDistance = s.TrainerReach >= Court ? Court : Math.Max(GameTrainer, (float)Math.Floor((s.TrainerReach - 1) * 2) / 2);
             // the waiting camera (the medium columns' eye) over its floor and its view of the two Pokemon
             var cam = table.WaitCamera(0, 1, 1);
