@@ -26,7 +26,7 @@ namespace PokeModelExporter.Scarlet
     // cache packs are the fields'. Ids "sv:<scene>".
     public static class SvStage
     {
-        public const int Version = 4;     // bump when the GLB changes (the stage's cache stamp; 4 (stages5d): svstage.json's "sky", the water cavern without the lava cavern; 3 (stages5c): the sushi hall without its platter; 2 (stages5): svstage.json's "mainLight", Z-A's arenas)
+        public const int Version = 5;     // bump when the GLB changes (the stage's cache stamp; 5 (stages5e): svstage.json's "category" and the schoolyard's turn; 4 (stages5d): svstage.json's "sky", the water cavern without the lava cavern; 3 (stages5c): the sushi hall without its platter; 2 (stages5): svstage.json's "mainLight", Z-A's arenas)
         public const int ListVersion = 3; // bump when the list's content changes (3 (stages5c): the sushi hall re-measured; 2 (stages5): Z-A's arenas, the schoolyard's court)
         public const string Prefix = "sv_", ZaPrefix = "za_";
         public const string MasterSet = "env/master/master/master.trlgt";
@@ -191,6 +191,12 @@ namespace PokeModelExporter.Scarlet
             // the rooms with lightmaps keep z48's reading: the main light baked in, not added)
             w.Name("mainLight").Value(lightmaps == 0);
             w.Name("sky").Value(room.Sky);
+            // (stages5e) the room's light category: the CategoryLabel most of its Standard materials name (trmtr int parameter [data]); the light
+            // set's "dir_<category>" (Selectable) group is the sun those materials take (the schoolyard: dir_1, 6.5 x (1.05, 1, 0.95) at noon,
+            // where DirectionalMain is 1); -1 none
+            // (Scarlet/Violet's rooms only: Legends Z-A's arena sets give their categories 10-15 x lights, which washed 0384 out white; their
+            // arenas keep DirectionalMain, as their verdicts were given)
+            w.Name("category").Value(room.Game == "sv" ? Category(read, models) : -1);
             w.Name("centre").BeginArray().Value(room.Centre.X).Value(room.Centre.Y).Value(room.Centre.Z).EndArray().Name("turn").Value(room.Turn);
             w.EndObject();
             blobs["svstage.json"] = Encoding.UTF8.GetBytes(w.ToString());
@@ -220,6 +226,28 @@ namespace PokeModelExporter.Scarlet
                 catch (Exception) { }
             }
             return used;
+        }
+
+        static int Category(Func<string, byte[]> read, List<string> models)
+        {
+            var counts = new Dictionary<int, int>();
+            foreach (var path in models)
+            {
+                try
+                {
+                    int slash = path.LastIndexOf('/');
+                    string folder = path.Substring(0, slash + 1), file = path.Substring(slash + 1);
+                    Func<string, byte[]> r = f => read(folder + f);
+                    if (r(file) == null) continue;
+                    var model = TrinityModelReader.Read(file, r);
+                    TrinityModelReader.ReadIntParameters(file, r, model);
+                    foreach (var m in model.Materials)
+                        if (m.Shader == "Standard" && m.Ints.TryGetValue("CategoryLabel", out int c) && c >= 0)
+                            counts[c] = counts.TryGetValue(c, out int n) ? n + 1 : 1;
+                }
+                catch (Exception) { }
+            }
+            return counts.Count == 0 ? -1 : counts.OrderByDescending(kv => kv.Value).First().Key;
         }
 
         static bool Empty(byte[] f32)
