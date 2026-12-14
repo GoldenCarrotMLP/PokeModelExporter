@@ -91,6 +91,25 @@ namespace PokeModelExporter.Scarlet
         static readonly System.Text.RegularExpressions.Regex SphereSignature = new System.Text.RegularExpressions.Regex(
             @"MAX\.F\.SAT \S+\.z, \S+, \{0\.200000003[^\n]*\n(?:[^\n]*\n){0,24}?DIV\.F32 \S+, \{2, 0, 0, 0\}\.x", System.Text.RegularExpressions.RegexOptions.Compiled);
         static bool SphereMapped(string vertexProgram) => vertexProgram != null && SphereSignature.IsMatch(vertexProgram);
+        // The texture slot the sphere-mapped coordinates feed: the output written as "result.attrib[k].x = R + 0.5" after the
+        // signature, and the fragment program's TEX of fragment.attrib[k] with its handle loaded from the texture block
+        // (LDC.U64 D0.x, bufN[8 x slot]). Null when the programs don't say it that way.
+        static int? SphereSlot(string vertexProgram, string fragmentProgram)
+        {
+            if (vertexProgram == null || fragmentProgram == null) return null;
+            var sig = SphereSignature.Match(vertexProgram);
+            if (!sig.Success) return null;
+            var output = SphereOutput.Match(vertexProgram, sig.Index);
+            if (!output.Success) return null;
+            string attrib = output.Groups[1].Value;
+            foreach (System.Text.RegularExpressions.Match t in SphereTex.Matches(fragmentProgram))
+                if (t.Groups[2].Value == attrib && int.TryParse(t.Groups[1].Value, out int offset) && offset % 8 == 0 && offset / 8 <= 2) return offset / 8;
+            return null;
+        }
+        static readonly System.Text.RegularExpressions.Regex SphereOutput = new System.Text.RegularExpressions.Regex(
+            @"ADD\.F32 result\.attrib\[(\d+)\]\.x, \S+, \{0\.5, ", System.Text.RegularExpressions.RegexOptions.Compiled);
+        static readonly System.Text.RegularExpressions.Regex SphereTex = new System.Text.RegularExpressions.Regex(
+            @"LDC\.U64 D0\.x, buf\d+\[(\d+)\];\s+TEX\.F \S+, fragment\.attrib\[(\d+)\],", System.Text.RegularExpressions.RegexOptions.Compiled);
         // Emitters drawn with their own translated program whatever their custom shader (SwshMoveFx: Sword/Shield's blend 5
         // without shader type 1, whose shape is in their program: Eternabeam's storm plates and cloud ring).
         public static readonly HashSet<VfxbEmitter> OwnProgram = new HashSet<VfxbEmitter>();
@@ -669,7 +688,13 @@ namespace PokeModelExporter.Scarlet
             // mesh, not laid on its UVs. Glaciate's ice (ice_mawari / ice_mannnaka: pale crystals with dark facets in Violet; laid
             // on the mesh UVs they drew dark blue). The slot: texture 1 when there are two or more (the programs read: Glaciate's
             // ice_mawari under shader type 2, Glacial Lance's loop_l_240 under type 0), else texture 0.
-            if (MovesAndBattle && !Swsh && SphereMapped(file.VertexProgram(e.ShaderIndex))) w.Name("sphereUv").Value(e.Samplers.Count(s => s.Used) >= 2 ? 1 : 0);
+            // (2026-12-14, owner: "the clouds look like square textures") The slot is read off the programs where they say: the
+            // vertex program's output the sphere result goes to (result.attrib[k] = r + 0.5), and the fragment program's sampler
+            // that reads that input (its handle's offset in the texture block / 8). Thunder's cloud_center (shader type 2, three
+            // textures) sphere-maps texture 2, its colour; the guess "texture 1" laid its smoke mask by the sphere map, which on
+            // a plane facing the camera is one point of the mask: square clouds wherever the combiner draws them (the browser).
+            if (MovesAndBattle && !Swsh && SphereMapped(file.VertexProgram(e.ShaderIndex)))
+                w.Name("sphereUv").Value(SphereSlot(file.VertexProgram(e.ShaderIndex), file.FragmentProgram(e.ShaderIndex)) ?? (e.Samplers.Count(s => s.Used) >= 2 ? 1 : 0));
             // Shader type 2 distorts texture 1 by texture 0 (strength per u, v; times the param curve's X).
             // Blend 5 refracts the scene behind by texture 0 with the same strengths (compiled fragment programs).
             if (e.ShaderType == 2 || e.BlendType == 5) w.Name("distortion").BeginArray().Raw(N(e.DistortionStrength[0])).Raw(N(e.DistortionStrength[1])).EndArray();
