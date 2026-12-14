@@ -25,7 +25,8 @@ namespace PokeModelExporter.Sword
     // in no colour pass, its SkipMainRendering flag) are left out.
     public static class LgpeStage
     {
-        public const int Version = 2; // bump when the output changes (the stage's cache stamp; 2 (stages3b): + the battle sky btl_sky)
+        public const int Version = 3; // bump when the output changes (the stage's cache stamp; 2 (stages3b): + the battle sky btl_sky;
+                                      // 3 (lgpefix, 2026-12-14): the sky only on the backgrounds the table marks outdoor, SkyBackgrounds)
         public const string Sky = "btl_sky";
         public const string Table = "battle/data_table/beluga_background.prmb";
         public static string Archive(string name) => $"archive/background/{name}.gfpak";
@@ -60,9 +61,11 @@ namespace PokeModelExporter.Sword
             var r = SwshModelReader.Read(pak.Read(modelEntry), name);
             var notes = new List<string>();
             // (v2, stages3b) the battle sky, archive/background/btl_sky.gfpak (a 100 m cloud sphere round the origin, FieldObjectShader): the
-            // outdoor backgrounds have no sky of their own (an empty grey above them); the rooms' walls stand inside it
+            // outdoor backgrounds have no sky of their own (an empty grey above them). (v3, lgpefix) Only the backgrounds the table marks
+            // outdoor take it (SkyBackgrounds): the caves, the rooms, the Gyms and Viridian Forest are 0 there; with no table, every one.
             var parts = new List<(SwshModelReader.Result R, Gfpak Pak)> { (r, pak) };
-            if (name != Sky && read(Archive(Sky)) is byte[] skyBytes)
+            var outdoor = SkyBackgrounds(read(Table));
+            if (name != Sky && (outdoor == null || outdoor.Contains(name)) && read(Archive(Sky)) is byte[] skyBytes)
                 try
                 {
                     var skyPak = new Gfpak(skyBytes);
@@ -194,6 +197,66 @@ namespace PokeModelExporter.Sword
                 list++;
             }
             return rows;
+        }
+
+        // (lgpefix, 2026-12-14) The backgrounds drawn under the battle sky. The table's second list (the btl_F_* field variants, row for
+        // row beside the first) carries one integer after its paths, 1 or 0 [data: beluga_background.prmb]: 1 on the rows of grass,
+        // mountain, stone, jetty, sand, sea, pond, road, deck and bridge (and the outdoor field variants btl_F_grass / mountain / sea /
+        // town / city), 0 on every cave (cave, caveH, caveI, pondH, pondI and the field variants btl_F_cave / caveD / caveH / caveI),
+        // every room, every Gym, the Elite Four, the Champion and Viridian Forest. Read as "under the open sky": a row's archive (first
+        // list) and its field variant (second list) take the sky when any of their rows says 1. Null when the table can't be read.
+        public static HashSet<string> SkyBackgrounds(byte[] prmb)
+        {
+            if (prmb == null) return null;
+            try
+            {
+                var root = FbTable.Root(prmb);
+                var nodes = root.Vector(0);
+                var values = root.Vector(1);
+                int[] Children(int node)
+                {
+                    var c = nodes.Table(node).Vector(1);
+                    if (c.IsNull) return new int[0];
+                    var r = new int[c.Length];
+                    for (int i = 0; i < r.Length; i++) r[i] = (int)c.U32(i);
+                    return r;
+                }
+                (int Type, FbTable U) Value(int node)
+                {
+                    int v = nodes.Table(node).I32(2, -1);
+                    if (v < 0 || v >= values.Length) return (-1, default);
+                    var t = values.Table(v);
+                    return (t.U8(0), t.Table(1));
+                }
+                string Archive(int row)
+                {
+                    foreach (int k in Children(row))
+                    {
+                        var (type, u) = Value(k);
+                        if (type == 3 && !u.IsNull && u.String(0) is string x && x.EndsWith(".gfpak", StringComparison.Ordinal))
+                            return System.IO.Path.GetFileNameWithoutExtension(x);
+                    }
+                    return null;
+                }
+                int? Flag(int row)
+                {
+                    foreach (int k in Children(row)) { var (type, u) = Value(k); if (type == 1) return u.IsNull ? 0 : u.I32(0); }
+                    return null;
+                }
+                var lists = Children(0);
+                if (lists.Length < 2) return null;
+                var first = Children(lists[0]);
+                var second = Children(lists[1]);
+                var sky = new HashSet<string>(StringComparer.Ordinal);
+                for (int i = 0; i < second.Length; i++)
+                {
+                    if (Flag(second[i]) != 1) continue;
+                    if (Archive(second[i]) is string f) sky.Add(f);
+                    if (i < first.Length && Archive(first[i]) is string a) sky.Add(a);
+                }
+                return sky;
+            }
+            catch (Exception) { return null; }
         }
 
         // ---- The stage list (SwshStages' format, game "lgpe") ----

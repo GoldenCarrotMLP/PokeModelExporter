@@ -52,6 +52,7 @@ static class LgpeCommands
                 var stages = LgpeStage.Build(game.Read, names, null, Console.WriteLine);
                 foreach (var st in stages) Console.WriteLine($"lgpe:{st.Area}	{(st.Drawable ? "drawn" : "not drawn")}	{string.Join(", ", st.Shaders)}");
                 foreach (var (list, row, archive) in LgpeStage.Rows(game.Read(LgpeStage.Table))) Console.WriteLine($"row {list}.{row}	{archive ?? "-"}");
+                Console.WriteLine("sky: " + string.Join(", ", (IEnumerable<string>)LgpeStage.SkyBackgrounds(game.Read(LgpeStage.Table)) ?? new[] { "(no table)" }));
                 int o = rest.IndexOf("--out");
                 if (o >= 0) File.WriteAllText(rest[o + 1], SwshStages.ToJson(stages, game.Stamp, "lgpe", LgpeStage.ListVersion));
                 return 0;
