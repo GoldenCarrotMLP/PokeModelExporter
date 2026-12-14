@@ -21,6 +21,11 @@ namespace PokeModelExporter.Scarlet
         // 1 Erratic, 2 Fluctuating, 3 Medium Slow, 4 Fast, 5 Slow), and the catch rate (Pikachu 190, Mewtwo 3).
         // Absent = 0. The schema's base_exp slot (field 18) holds something else; the game has no base EXP yields here.
         const int GrowthField = 10, CatchRateField = 11;
+        // The three ability numbers (u16: first, second, hidden; a species with one plain ability repeats it as the second),
+        // also two past the schema's ability slots: Bulbasaur 65/65/34 (Overgrow, Chlorophyll), Lokix 68/68/110 (Swarm,
+        // Tinted Lens), Garchomp 8/8/24 (Sand Veil, Rough Skin). Numbers are the game's ability numbers (tokusei.dat's
+        // TOKUSEI_nnn lines).
+        const int Ability1Field = 7;
 
         // The game's type numbers.
         public static readonly string[] TypeNames =
@@ -35,6 +40,7 @@ namespace PokeModelExporter.Scarlet
         readonly Dictionary<(int national, int form), string[]> _types = new Dictionary<(int, int), string[]>();
         readonly Dictionary<int, List<int>> _forms = new Dictionary<int, List<int>>();
         readonly Dictionary<(int national, int form), (int growth, int catchRate)> _story = new Dictionary<(int, int), (int, int)>();
+        readonly Dictionary<(int national, int form), int[]> _abilities = new Dictionary<(int, int), int[]>();
 
         // Legends Z-A's table has two fewer fields before the types: every field from type 1 on sits two places earlier
         // (types 3/4, EXP group 8, catch rate 9, stats 20; checked on Lucario and its Megas, Pikachu).
@@ -58,6 +64,11 @@ namespace PokeModelExporter.Scarlet
                 if (s != 0 && !_stats.ContainsKey(key)) _stats[key] = new int[] { b[s], b[s + 1], b[s + 2], b[s + 3], b[s + 4], b[s + 5] };
                 if (e.Bool(1)) _present.Add(key);
                 if (!_story.ContainsKey(key)) _story[key] = (e.U8(growthField), e.U8(catchRateField));
+                if (!_abilities.ContainsKey(key))
+                {
+                    int a = Ability1Field - fieldShift;
+                    _abilities[key] = new int[] { e.U16(a), e.U16(a + 1), e.U16(a + 2) };
+                }
                 if (!_types.ContainsKey(key))
                 {
                     int t1 = e.U8(type1Field), t2 = e.U8(type2Field); // absent = 0 = Normal
@@ -94,5 +105,10 @@ namespace PokeModelExporter.Scarlet
 
         // Whether the species/form can appear in this game (is_present).
         public bool IsPresent(int national, int form = 0) => _present.Contains((national, form));
+
+        // The ability numbers (first, second, hidden) of a National Dex number and form (the form's own entry, else the base
+        // form's), or null.
+        public int[] Abilities(int national, int form = 0) =>
+            _abilities.TryGetValue((national, form), out var a) ? a : _abilities.TryGetValue((national, 0), out a) ? a : null;
     }
 }

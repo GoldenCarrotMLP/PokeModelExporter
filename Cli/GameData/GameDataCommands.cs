@@ -1,4 +1,4 @@
-// The game-data commands (behaviour, raids, spawns, messages, movefx, pokesizes, swsh-movefx, swsh-dynamax) as one
+// The game-data commands (behaviour, raids, spawns, trainers, messages, movefx, pokesizes, swsh-movefx, swsh-dynamax) as one
 // reusable entry point: the CLI dispatches to it, and another program can compile Cli/GameData/*.cs +
 // Cli/SwshMoveFxCommand.cs + Runtime/** and call GameDataCommands.Run with the same arguments (README "Game data").
 // Run one command per process: the converters keep process-wide state (SvShaderGen's made shaders, SvMoveFx's flags).
@@ -19,7 +19,7 @@ using PokeModelExporter.Sword;
 
 public static class GameDataCommands
 {
-    static readonly string[] Commands = { "behaviour", "raids", "spawns", "messages", "movefx", "pokesizes", "swsh-movefx", "swsh-dynamax" };
+    static readonly string[] Commands = { "behaviour", "raids", "spawns", "trainers", "za-trainers", "trainers-swsh", "trainers-lgpe", "trainers-usum", "messages", "movefx", "pokesizes", "swsh-movefx", "swsh-dynamax" };
 
     // The command an argument list runs: its first word that isn't one of the options above (or an option's value).
     public static string Command(IReadOnlyList<string> args)
@@ -60,6 +60,8 @@ public static class GameDataCommands
             if (!rest.Contains("--svshaders")) SvShaderGen.OutDir = Path.GetFullPath("svshaders-keys-only");
         }
 
+        if (rest[0] == "trainers-swsh" || rest[0] == "trainers-lgpe") return GfTrainersCommand.Run(rest, games); // Sword/Shield's / Let's Go's trainers in PokeSim's trainer format (Cli/GameData/GfTrainersCommand.cs; Boss Rush)
+        if (rest[0] == "trainers-usum") return UsumTrainersCommand.Run(rest, games); // Ultra Sun/Moon's trainers in PokeSim's trainer format (Cli/GameData/UsumTrainersCommand.cs, UsumTrainerImport; Boss Rush)
         if (rest[0] == "swsh-movefx") return SwshMoveFxCommand.Run(rest, rest.Contains("--swsh") ? rest[rest.IndexOf("--swsh") + 1] : Path.Combine(games, "sword-shield"), oodlePath); // Sword/Shield move effects as MoveFx JSON (Cli/SwshMoveFxCommand.cs)
         if (rest[0] == "swsh-dynamax") // swsh-dynamax <sword-shield folder> --out <file.json>: every species' Dynamax scale and column, with the stage's places and waiting cameras (SwshDynamax; PokeSim's GameData writes it as movefx/swsh_dynamax.json)
         {
@@ -199,6 +201,59 @@ public static class GameDataCommands
             Console.WriteLine($"spawns -> {outFile}");
             break;
         }
+
+        case "trainers": // trainers --dex <dex.json> --out <file.json>: every trainer's team, class, name and battle lines in PokeSim's trainer format (SvTrainerImport; Boss Rush)
+        {
+            int dx = rest.IndexOf("--dex"), o = rest.IndexOf("--out");
+            if (dx < 0 || o < 0) { Console.Error.WriteLine("trainers --dex <dex.json> --out <file.json>"); return 1; }
+            var ids = new Dictionary<(int, int), string>();
+            var moves = new Dictionary<int, string>();
+            var items = new Dictionary<string, string>();
+            var abilities = new Dictionary<string, string>();
+            static string ToId(string s) => new string(s.Normalize(System.Text.NormalizationForm.FormD).ToLowerInvariant().Where(c => c >= 'a' && c <= 'z' || c >= '0' && c <= '9').ToArray());
+            using (var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(rest[dx + 1])))
+            {
+                foreach (var sp in doc.RootElement.GetProperty("species").EnumerateObject())
+                {
+                    int num = sp.Value.TryGetProperty("num", out var n) ? n.GetInt32() : 0;
+                    int forme = sp.Value.TryGetProperty("formeIndex", out var fi) ? fi.GetInt32() : 0;
+                    string name = sp.Value.TryGetProperty("name", out var nm) ? nm.GetString() : sp.Name;
+                    if (num > 0 && !ids.ContainsKey((num, forme))) ids[(num, forme)] = name;
+                }
+                foreach (var mv in doc.RootElement.GetProperty("moves").EnumerateObject())
+                {
+                    int num = mv.Value.TryGetProperty("num", out var n) ? n.GetInt32() : 0;
+                    string name = mv.Value.TryGetProperty("name", out var nm) ? nm.GetString() : null;
+                    if (num > 0 && name != null && !moves.ContainsKey(num) && !mv.Name.StartsWith("max", StringComparison.Ordinal)) moves[num] = name;
+                }
+                foreach (var it in doc.RootElement.GetProperty("items").EnumerateObject()) items[it.Name] = it.Value.GetString();
+                foreach (var ab in doc.RootElement.GetProperty("abilities").EnumerateObject())
+                    if (ab.Value.TryGetProperty("name", out var nm)) abilities[ab.Name] = nm.GetString();
+            }
+            var personal = new SvPersonal(archive.Read(SvPersonal.Path), SvPersonal.FieldShift(SvCatalog.Open(archive.Read)?.Game));
+            // (a form Showdown has no entry for is its base species, as the raids)
+            var nationalOf = new Dictionary<int, int>();
+            for (int national = 1; national <= 1025; national++)
+            {
+                int internalNo = personal.CatalogSpecies(national, 0);
+                if (internalNo > 0 && !nationalOf.ContainsKey(internalNo)) nationalOf[internalNo] = national;
+            }
+            var import = new SvTrainerImport(archive.Read, personal, internalNo => nationalOf.TryGetValue(internalNo, out int nat) ? nat : 0,
+                (national, form) => ids.TryGetValue((national, form), out var id) ? id : ids.TryGetValue((national, 0), out var baseId) ? baseId : null,
+                move => moves.TryGetValue(move, out var name) ? name : null,
+                english => items.TryGetValue(ToId(english), out var name) ? name : null,
+                english => abilities.TryGetValue(ToId(english), out var name) ? name : null);
+            var result = import.Run();
+            string outFile = Path.GetFullPath(rest[o + 1]);
+            Directory.CreateDirectory(Path.GetDirectoryName(outFile));
+            File.WriteAllText(outFile + ".tmp", BfbsSchema.ToJson(result, indent: false) + "\n"); // (LF on every machine)
+            File.Move(outFile + ".tmp", outFile, true);
+            foreach (var line in import.Log) Console.WriteLine(line);
+            Console.WriteLine($"trainers -> {outFile}");
+            break;
+        }
+
+        case "za-trainers": return ZaTrainersCommand.Run(archive, rest); // za-trainers --hashes <list> --dex <dex.json> --out <file.json> (--game <legends-za>): Legends Z-A's trainers in the same format (Cli/GameData/ZaTrainersCommand.cs, ZaTrainerImport)
 
         case "messages": // messages --hashes <hashes_inside_fd.txt> [--lang English] [--only btl_] [--scripts] [--raw] --out <dir>: the game's message text as JSON (GameText)
         {

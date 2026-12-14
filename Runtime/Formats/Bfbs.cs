@@ -99,6 +99,36 @@ namespace PokeModelExporter.Formats
             return false;
         }
 
+        // The values (number -> name) of the enum a field takes, the field by its name in any table or struct of the schema
+        // (the first that has it as an enum); null when no field of that name is an enum. Where TryEnumNumber would mix up
+        // two enums sharing a value name (trdata's "DEFAULT"), this reads the field's own one.
+        public IReadOnlyDictionary<long, string> FieldEnum(string fieldName)
+        {
+            foreach (var o in _objects)
+                foreach (var f in o.Fields)
+                {
+                    if (f.Name != fieldName || f.Index < 0 || f.Index >= _enums.Count) continue;
+                    var scalar = f.Type == Base.Vector || f.Type == Base.Array ? f.Element : f.Type;
+                    if (scalar == Base.Obj || scalar == Base.Union || scalar == Base.String || _enums[f.Index].IsUnion) continue;
+                    return _enums[f.Index].Names;
+                }
+            return null;
+        }
+
+        // A field's enum value's number by its name (see FieldEnum); false when either is unknown. A value the schema
+        // doesn't name (decoded as its number) parses as that number.
+        public bool TryFieldEnumNumber(string fieldName, string valueName, out long number)
+        {
+            number = 0;
+            if (string.IsNullOrEmpty(valueName)) return false;
+            if (long.TryParse(valueName, out number)) return true;
+            var names = FieldEnum(fieldName);
+            if (names != null)
+                foreach (var kv in names)
+                    if (kv.Value == valueName) { number = kv.Key; return true; }
+            return false;
+        }
+
         // The data's root table as plain objects (see the class comment); null without a root type.
         public object Decode(byte[] data) => _root < 0 || data == null || data.Length < 8 ? null : Table(data, (int)ReadU32(data, 0), _root);
 
