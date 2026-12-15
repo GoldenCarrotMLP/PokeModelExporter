@@ -193,7 +193,7 @@ namespace PokeModelExporter.Scarlet
                 if (m.ShaderOptions.TryGetValue("EnableEmissionColorMap", out var em) && em == "True") Add("EmissionColorMap");
                 // (svm2) layer 5 of a body material (NumMaterialLayer 6, no eye highlight): its own mask OpacityMap1 (R), at its own
                 // UV set (UVIndexLayer5) x UVScaleOffset5 (Slugma's / Magcargo's lava, Incineroar's belt core, Cutiefly's...).
-                if (Layer5 && HasLayer5(m)) Add("OpacityMap1");
+                if (Layer5 && HasLayer5(m)) Add(Layer5Mask(m), key: "OpacityMap1");
                 // (svm2) the Iron Paradoxes' inner light (InsideEmissionParallax, 9 materials): its lattice of lights (the shared
                 // particle mask) and the depth map that pushes it inside the surface (InsideEmissionParallax's note in SvPokemon).
                 if (Layer5 && m.Shader == "InsideEmissionParallax")
@@ -405,8 +405,14 @@ namespace PokeModelExporter.Scarlet
         // since ImporterVersion 38; the drawing has its own switches (Unity: POKESIM_SV_LAYER5=before ...).
         public static bool Layer5 = true;
         public static bool HasLayer5(MaterialData m) =>
-            m.Textures.ContainsKey("OpacityMap1") && !HasHighlight(m) && m.ShaderOptions.TryGetValue("NumMaterialLayer", out var n) && n == "6"
+            Layer5Mask(m) != null && !HasHighlight(m) && m.ShaderOptions.TryGetValue("NumMaterialLayer", out var n) && n == "6"
             && (m.Colors.ContainsKey("BaseColorLayer5") || m.Colors.ContainsKey("EmissionColorLayer5"));
+
+        // Layer 5's mask: OpacityMap1 (Scarlet/Violet's bodies), else, on an Unlit material, OpacityMap (2026-12-15: Legends
+        // Z-A's six-layer Unlit fires, Mega Delphox's and Mega Emboar's, and Mega Rayquaza's beam: their layer 5 colour, UV set,
+        // scale and scrolling UVScaleOffset5 tracks, and no OpacityMap1). Shipped under OpacityMap1's key either way.
+        public static string Layer5Mask(MaterialData m) =>
+            m.Textures.ContainsKey("OpacityMap1") ? "OpacityMap1" : m.Shader == "Unlit" && m.Textures.ContainsKey("OpacityMap") ? "OpacityMap" : null;
 
         static bool HasHighlight(MaterialData m) =>
             m.ShaderOptions.TryGetValue("EnableHighlight", out var h) && h == "True" &&
