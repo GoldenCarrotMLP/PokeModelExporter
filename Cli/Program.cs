@@ -1856,6 +1856,8 @@ static void PrintEmitter(VfxbEmitter e, VfxbFile f, string indent)
     Console.WriteLine($"{indent}  scale {F(e.ParticleScale)}±{F(e.ParticleScaleRandom)} keys {K(e.ScaleKeys)}  rotate init {F(e.RotateInit)}±{F(e.RotateInitRandom)} add {F(e.RotateAdd)}±{F(e.RotateAddRandom)}");
     Console.WriteLine($"{indent}  color0 [{e.Color0Type}] {F(e.Color0)} keys {K(e.Color0Keys)}  alpha0 [{e.Alpha0Type}] {e.Alpha0} keys {K(e.Alpha0Keys)}");
     Console.WriteLine($"{indent}  color1 [{e.Color1Type}] {F(e.Color1)} keys {K(e.Color1Keys)}  alpha1 [{e.Alpha1Type}] {e.Alpha1}  emitter color {F(e.EmitterColor0)} scale {F(e.Scale)} translate {F(e.Translate)}");
+    if (e.Record != null && e.ShaderExtraOffset > 0 && e.ShaderExtraOffset + 60 <= e.Record.Length)
+        Console.WriteLine($"{indent}  shader extra: {BitConverter.ToString(e.Record, e.ShaderExtraOffset, 60).Replace("-", " ")}");
     Console.WriteLine($"{indent}  shader {e.ShaderIndex} (type {e.ShaderRefType}, compute {e.ComputeShaderIndex}, user {e.UserShaderIndex1}/{e.UserShaderIndex2}, custom {e.CustomShaderIndex})  combine in c{string.Join("", e.TextureColorInput)} a{string.Join("", e.TextureAlphaInput)} blend c{e.Texture1ColorBlend}{e.Texture2ColorBlend} a{e.Texture1AlphaBlend}{e.Texture2AlphaBlend}");
     if (e.Patterns[0].Count > 1 || e.TextureAnims[0].Scroll) Console.WriteLine($"{indent}  tex0 pattern {e.Patterns[0].Count} every {e.Patterns[0].Frequency} type {e.TextureAnims[0].PatternType}  uv div {F(e.Scrolls[0].UVDivisions)} scroll {F(e.Scrolls[0].ScrollAdd)}");
     foreach (var a in e.Animations) Console.WriteLine($"{indent}  anim {a.Key}: {K(a.Value.Keys)}");

@@ -465,6 +465,40 @@ namespace PokeModelExporter.Scarlet
             w.EndArray();
         }
 
+        // The light an emitter's particles cast, from its CUDP block (2026-12-15, research over every move particle file: 1005
+        // emitters carry the block, 241 with real settings: the 180 "light" emitters, invisible ones riding Torch Song's bird,
+        // Flare Blitz's ball or Morning Sun, and 61 visible ones such as Ember's fireball or Draco Meteor's core; every other
+        // block holds the neutral white, intensity 1, range 1 m). Floats: the colour at 8-10; the intensity at 45 and the range
+        // (metres) at 82, each 8 keys of (value x3, time 0..1 of the particle's life), used while their times rise; float 117
+        // the most particles lit at once (1 on the light emitters; 3, 5 or 10 on some others). Null when neutral (no light).
+        // Read from the stored bytes, never rescaled. [inferred from the data: the colours match each move's type (Hydro Cannon
+        // blue, Leaf Blade green, Torch Song orange), Morning Sun's intensity fades 0, 1.5, 1.5, 0 and Torch Song's flickers]
+        internal static (float[] color, List<float[]> intensity, List<float[]> range, int max)? ParticleLight(byte[] block)
+        {
+            if (block == null || block.Length < 126 * 4) return null;
+            float F(int i) => BitConverter.ToSingle(block, i * 4);
+            var color = new[] { F(8), F(9), F(10) };
+            List<float[]> Keys(int at)
+            {
+                var keys = new List<float[]>();
+                float last = -1;
+                for (int i = 0; i < 8; i++)
+                {
+                    float t = F(at + 4 * i + 3);
+                    if (i > 0 && t <= last) break;
+                    keys.Add(new[] { t, F(at + 4 * i) });
+                    last = t;
+                }
+                return keys;
+            }
+            var intensity = Keys(45);
+            var range = Keys(82);
+            bool neutral = color[0] == 1 && color[1] == 1 && color[2] == 1
+                && intensity.Count == 1 && intensity[0][1] == 1 && range.Count == 1 && range[0][1] == 1;
+            if (neutral) return null;
+            return (color, intensity, range, Math.Max(1, (int)F(117)));
+        }
+
         internal static int Emitter(JsonWriter w, VfxbEmitter e, VfxbFile file, bool child)
         {
             int count = 1;
@@ -819,6 +853,18 @@ namespace PokeModelExporter.Scarlet
             FloatsIf(w, "rotation", e.RotateInit, 0); FloatsIf(w, "rotationRandom", e.RotateInitRandom, 0);
             FloatsIf(w, "spin", e.RotateAdd, 0); FloatsIf(w, "spinRandom", e.RotateAddRandom, 0);
             if (e.RotateResistance != 1 && e.RotateResistance != 0) w.Name("spinResistance").Raw(N(e.RotateResistance));
+            // (2026-12-15, effect lights) The particles' light, when the artist set one (ParticleLight).
+            if (!Swsh && e.AttributeRaw.TryGetValue("CUDP", out var cudp) && ParticleLight(cudp) is var light && light.HasValue)
+            {
+                var (color, intensity, range, max) = light.Value;
+                w.Name("light").BeginObject();
+                Floats(w, "color", color);
+                w.Name("intensity").BeginArray();
+                foreach (var k in intensity) w.BeginArray().Raw(N(k[0])).Raw(N(k[1])).EndArray();
+                w.EndArray().Name("range").BeginArray();
+                foreach (var k in range) w.BeginArray().Raw(N(k[0])).Raw(N(k[1])).EndArray();
+                w.EndArray().Name("max").Value(max).EndObject();
+            }
             if (e.Animations.Count > 0)
             {
                 // Emitter animations over the emitter's life: EASL scale, EATR translation, EARO? rotation, EAES emitter

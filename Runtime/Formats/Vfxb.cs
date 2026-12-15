@@ -493,6 +493,9 @@ namespace PokeModelExporter.Formats
 
         public int ShaderIndex, ComputeShaderIndex, UserShaderIndex1, UserShaderIndex2, CustomShaderIndex;
         public byte ShaderRefType;
+        // Where the shader references' flags, switch, extra index, user defines and the action begin in Record (60 bytes
+        // the reader skips; printed raw by the CLI's particles, 2026-12-15 effect-light research).
+        public int ShaderExtraOffset;
         public byte[] Record; // the emitter record as stored (= its programs' static uniform block)
         public int ParsedSize, BinarySize; // bytes read vs. the section's binary size (equal when the layout is right)
 
@@ -619,6 +622,7 @@ namespace PokeModelExporter.Formats
             // custom; flags, switch, extra index, _, user defines. Then the action.
             e.ShaderRefType = r.U8(); r.Skip(3);
             e.ShaderIndex = r.I32(); e.ComputeShaderIndex = r.I32(); e.UserShaderIndex1 = r.I32(); e.UserShaderIndex2 = r.I32(); e.CustomShaderIndex = r.I32();
+            e.ShaderExtraOffset = r.Pos - start;
             r.Skip(8 + 8 + 4 + 4 + 32);
             r.Skip(4);
 
