@@ -120,6 +120,7 @@ namespace PokeModelExporter.Scarlet
             Func<string, byte[]> read = file => Archive.Read(folder + file);
 
             var model = TrinityModelReader.Read(entry.ModelPath.Substring(entry.Folder.Length), read, shiny: options.Shiny, locatorFiles: entry.LocatorFiles());
+            model.WrapHulls = true; // (a Pokemon: GlbWriter.IsInvertedHull's second test, Rotom-Mow's firemask)
             // Forms sharing one model and material table (Arceus's types, Minior's cores, Squawkabilly's plumages): the table's
             // switch at the form's frame (SvMaterialSwitch); everything else stays as the .trmtr made it.
             List<string> materialNotes = null;

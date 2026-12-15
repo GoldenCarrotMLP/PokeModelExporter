@@ -208,6 +208,11 @@ namespace PokeModelExporter.Scarlet
             // Legends Z-A's rim light mask (white where the rim, and a Mega's rainbow aura over it, may show).
             Add("RimLightMaskMap");
             if (map.Unlit && layered) Add("BaseColorMap");
+            // (2026-12-15) The Iron Paradoxes' eyes (Iron Treads, Bundle, Hands and Moth, 8 materials): unlit colour cut out by
+            // the eye's shape (OpacityMap) and its iris, a flipbook the face clips slide (OpacityMap1 at UVScaleOffset1). Without
+            // them, drawn by glTFast's unlit material, the eyes were flat panels of their colour. Both masks or neither: Legends
+            // Z-A's Unlit fires with an OpacityMap alone (Mega Delphox, Mega Emboar, Mega Rayquaza's beam) stay as they were.
+            if (map.Unlit && !layered && m.Textures.ContainsKey("OpacityMap") && m.Textures.ContainsKey("OpacityMap1")) { Add("OpacityMap"); Add("OpacityMap1"); }
             // Flames mix their layers at runtime; eyes pick metallic / roughness per layer (sclera vs iris).
             if (layered && (map.Unlit || m.Shader == "EyeClearCoat")) Add("LayerMaskMap");
             // Texture eyelids (EyeClearCoat with EyelidType Upper / All, 71 models; Decidueye's are real pictures, Clefairy's and

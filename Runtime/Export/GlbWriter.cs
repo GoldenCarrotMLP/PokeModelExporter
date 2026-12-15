@@ -173,7 +173,7 @@ namespace PokeModelExporter.Export
             foreach (var mesh in model.Meshes)
             {
                 if (mesh.Positions == null) continue;
-                bool hull = IsInvertedHull(mesh);
+                bool hull = IsInvertedHull(mesh, model);
                 int count = mesh.Positions.Length;
                 var attrs = new List<string> { $"\"POSITION\":{AddVec3(mesh.Positions, minMax: true)}" };
                 if (mesh.Normals != null) attrs.Add($"\"NORMAL\":{AddVec3(mesh.Normals)}");
@@ -418,8 +418,21 @@ namespace PokeModelExporter.Export
 
         // A closed shell whose triangles (nearly) all face its middle: an inverted-hull outline. Over 336 cached
         // models, ordinary meshes reach at most 0.79 inward; hulls 0.94 (Rotom-Wash's aura, not convex) to 1.
-        static bool IsInvertedHull(MeshData mesh)
+        // (2026-12-15) Or, in a Pokemon's model (ModelData.WrapHulls), a closed shell wound inwards round the rest of the
+        // model (WoundInwards, WrapsTheRest): Rotom-Mow's firemask follows the mower's corners, so only 0.725 of its
+        // triangles face its middle, and drawn double-sided it hid the whole Pokemon in flat green. Over the 2223 Pokemon
+        // models cached from five games it is the only output this changes; a flame tuft wound inwards (Fuecoco's head: it
+        // wraps 0.3% of the rest) stays as it was. Not in scenes: there an environment shell wraps the rest too.
+        static bool IsInvertedHull(MeshData mesh, ModelData model)
         {
+            if (FacesItsMiddle(mesh, out var middle)) return true;
+            return model.WrapHulls && middle.HasValue && WoundInwards(mesh, middle.Value) && WrapsTheRest(mesh, model);
+        }
+
+        // (middle: null under 20 triangles, none of the tests then)
+        static bool FacesItsMiddle(MeshData mesh, out Vector3? middle)
+        {
+            middle = null;
             var c = Vector3.Zero;
             foreach (var p in mesh.Positions) c += p;
             c /= mesh.Positions.Length;
@@ -432,7 +445,67 @@ namespace PokeModelExporter.Export
                     if (Vector3.Dot(normal, (a + b + d) / 3 - c) < 0) inward++;
                     total++;
                 }
-            return total >= 20 && inward >= total * 0.9f;
+            if (total < 20) return false;
+            middle = c;
+            return inward >= total * 0.9f;
+        }
+
+        // Closed (90% of its welded edges between exactly two triangles) and wound inwards: its signed volume about its
+        // middle at most -0.5 of the sum of the absolute ones (Rotom-Mow's firemask -0.62; the hulls the first test finds
+        // -0.95 to -1). Only a double-sided material changes (SingleSided): Legends Z-A's Mega Malamar's body01 passes
+        // (-0.55, wrapping 77%) but its material is single-sided already; its double-sided body02 stays out (-0.28).
+        static bool WoundInwards(MeshData mesh, Vector3 middle)
+        {
+            var weld = new Dictionary<(int, int, int), int>();
+            var id = new int[mesh.Positions.Length];
+            for (int i = 0; i < id.Length; i++)
+            {
+                var p = mesh.Positions[i];
+                var k = ((int)MathF.Round(p.X * 2000), (int)MathF.Round(p.Y * 2000), (int)MathF.Round(p.Z * 2000));
+                if (!weld.TryGetValue(k, out int w)) weld[k] = w = weld.Count;
+                id[i] = w;
+            }
+            double signed = 0, all = 0;
+            var edges = new Dictionary<long, int>();
+            void Edge(int x, int y)
+            {
+                if (x == y) return;
+                long k = x < y ? ((long)x << 32) | (uint)y : ((long)y << 32) | (uint)x;
+                edges[k] = edges.TryGetValue(k, out int n) ? n + 1 : 1;
+            }
+            foreach (var sub in mesh.SubMeshes)
+                for (int t = 0; t + 2 < sub.Indices.Length; t += 3)
+                {
+                    int i0 = sub.Indices[t], i1 = sub.Indices[t + 1], i2 = sub.Indices[t + 2];
+                    Vector3 a = mesh.Positions[i0] - middle, b = mesh.Positions[i1] - middle, d = mesh.Positions[i2] - middle;
+                    double v = Vector3.Dot(a, Vector3.Cross(b, d));
+                    signed += v;
+                    all += Math.Abs(v);
+                    Edge(id[i0], id[i1]); Edge(id[i1], id[i2]); Edge(id[i2], id[i0]);
+                }
+            if (all <= 0 || signed > -0.5 * all) return false;
+            int shared = 0;
+            foreach (int n in edges.Values) if (n == 2) shared++;
+            return shared >= edges.Count * 0.9;
+        }
+
+        // Round the rest of the model: at least half of the other meshes' vertices inside its box (Rotom's auras and
+        // firemasks 0.89-0.98; Fuecoco's head flame 0.003).
+        static bool WrapsTheRest(MeshData mesh, ModelData model)
+        {
+            Vector3 lo = mesh.Positions[0], hi = lo;
+            foreach (var p in mesh.Positions) { lo = Vector3.Min(lo, p); hi = Vector3.Max(hi, p); }
+            int inside = 0, total = 0;
+            foreach (var other in model.Meshes)
+            {
+                if (other == mesh || other.Positions == null) continue;
+                foreach (var p in other.Positions)
+                {
+                    total++;
+                    if (p.X >= lo.X && p.Y >= lo.Y && p.Z >= lo.Z && p.X <= hi.X && p.Y <= hi.Y && p.Z <= hi.Z) inside++;
+                }
+            }
+            return total > 0 && inside >= total * 0.5;
         }
 
         internal static Matrix4x4[] WorldMatrices(ModelData model)

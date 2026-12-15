@@ -21,6 +21,10 @@ namespace PokeModelExporter.Model
         // ZaPeople: the rest turned to a T-pose for Mecanim, the meshes still bound in the game's A-pose): GlbWriter takes the
         // inverse bind matrices from these. Null (everything else): the nodes' rest is the bind pose.
         public Matrix4x4[] BindWorld;
+        // (2026-12-15) A Pokemon's model: GlbWriter.IsInvertedHull's second test applies (a closed shell wound inwards round
+        // the rest of the model is an outline or aura: Rotom-Mow's firemask). Off for scenes, stages and props, where an
+        // environment shell wraps everything too (Sword/Shield's battle stages merge theirs with double-sided grass).
+        public bool WrapHulls;
         // Members for the GLB's root extras, each name -> a JSON value as text (mtr4: Pokemon Masters EX's springs,
         // "mastersDynamics"). Null or empty: none (every other model, unchanged).
         public Dictionary<string, string> RootExtras;
