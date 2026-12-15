@@ -146,9 +146,13 @@ namespace PokeModelExporter.Sword.Vfx
         // projection_effect_col.bntx. Written as a MoveFx file with no variants (swsh_gstorm.json; the stage plays the sets
         // itself, MoveFxLibrary.GStorm) and the model's path, which the engine converts like a scene model (SwshEffectModel,
         // entries of the archive by name).
+        // (calyrex1, 2026-12-14) Also Calyrex's blue copies the code picks for species 898 (SwshMoveFx.Land): the bolts
+        // eg_cmn_G_Thunder_crw and the cloud eg_cmn_cloud01_crw ("cloudCrw": ConstantColor01 (0.033, 0.046, 1), RimColor
+        // (0.048, 0.102, 0.882) where the red one has (1, 0, 0.009) / (2.537, 0, 0.171) [data]); the vortex and the light under the
+        // giant have no copy [data: g_effect.gfpak].
         public const string StormArchive = "archive/g_effect/g_effect.gfpak";
-        public static readonly string[] StormEffects = { "eg_cmn_G_Storm", "eg_cmn_G_Thunder", "eg_cmn_G_under_light" };
-        public const string StormCloud = "eg_cmn_cloud01";
+        public static readonly string[] StormEffects = { "eg_cmn_G_Storm", "eg_cmn_G_Thunder", "eg_cmn_G_under_light", "eg_cmn_G_Thunder_crw" };
+        public const string StormCloud = "eg_cmn_cloud01", StormCloudCrown = "eg_cmn_cloud01_crw";
         public static string StormPath(string name) => $"{StormArchive}/{name}.ptcl";
 
         public static string ExportStorm(Func<string, byte[]> readParticle, Func<string, string> source, out int emitterCount,
@@ -157,6 +161,7 @@ namespace PokeModelExporter.Sword.Vfx
             var w = new JsonWriter(indent: false);
             w.BeginObject().Name("version").Value(1).Name("move").Value(0).Name("fps").Value(60).Name("game").Value("sword-shield");
             w.Name("cloud").Value($"swsh:{StormArchive}/{StormCloud}.gfbmdl");
+            w.Name("cloudCrw").Value($"swsh:{StormArchive}/{StormCloudCrown}.gfbmdl");
             w.Name("variants").BeginArray().EndArray();
             w.Name("effects").BeginObject();
             emitterCount = WriteEffects(w, StormEffects, readParticle, source, onTexture, onPrimitive);

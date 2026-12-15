@@ -138,7 +138,8 @@ static class SwshMoveFxCommand
             {
                 string json = SwshMoveFx.ExportLand(ball, Seq(SwshMoveFx.LandOldSequence), Particle, name => SourcePrefix + Path_(name), out int count,
                     (path, name, cx, cy) => { if (!textureSources.ContainsKey(name)) textureSources[name] = (path, cx, cy); },
-                    (path, name, prim) => { if (!primitiveShapes.ContainsKey(name)) { var shape = FxPrimitiveShape.Analyze(prim); shape.Source = path; primitiveShapes[name] = shape; } });
+                    (path, name, prim) => { if (!primitiveShapes.ContainsKey(name)) { var shape = FxPrimitiveShape.Analyze(prim); shape.Source = path; primitiveShapes[name] = shape; } },
+                    Seq(SwshMoveFx.LandCrownSequence)); // (calyrex1: Calyrex's blue copy, "<land>_crw")
                 File.WriteAllText(Path.Combine(outDir, "swsh_dmaxland.json"), json);
                 Console.WriteLine($"Sword/Shield: Dynamax landing, {count} emitters -> swsh_dmaxland.json");
                 particles.Clear();
