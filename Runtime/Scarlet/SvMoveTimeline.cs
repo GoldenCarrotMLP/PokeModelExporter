@@ -71,6 +71,9 @@ namespace PokeModelExporter.Scarlet
                     3 => !v.IsNull && v.Bool(0),
                     4 => v.IsNull ? "" : v.String(0) ?? "",
                     5 => v.IsNull || !v.Has(0) ? Vector3.Zero : ReadVector3(v),
+                    // (2026-12-15, scene light) Legends Z-A's colours (Light/SetDirectApplierVector4 in m_shinka_*): four floats
+                    // inline, as type 5's three (r, g, b, a; Scarlet/Violet's own files carry a vec3 + a separate ...Alpha float)
+                    6 => v.IsNull || !v.Has(0) ? Vector4.Zero : ReadVector4(v),
                     _ => $"<type {type}>",
                 };
             }
@@ -84,10 +87,18 @@ namespace PokeModelExporter.Scarlet
             return new Vector3(System.BitConverter.ToSingle(b, p), System.BitConverter.ToSingle(b, p + 4), System.BitConverter.ToSingle(b, p + 8));
         }
 
+        static Vector4 ReadVector4(FbTable v)
+        {
+            int p = v.InlineStruct(0);
+            var b = v.Buffer;
+            return new Vector4(System.BitConverter.ToSingle(b, p), System.BitConverter.ToSingle(b, p + 4), System.BitConverter.ToSingle(b, p + 8), System.BitConverter.ToSingle(b, p + 12));
+        }
+
         public static string Format(object value) => value switch
         {
             float f => f.ToString("0.###", CultureInfo.InvariantCulture),
             Vector3 v => string.Format(CultureInfo.InvariantCulture, "({0:0.###}, {1:0.###}, {2:0.###})", v.X, v.Y, v.Z),
+            Vector4 v => string.Format(CultureInfo.InvariantCulture, "({0:0.###}, {1:0.###}, {2:0.###}, {3:0.###})", v.X, v.Y, v.Z, v.W),
             bool b => b ? "true" : "false",
             _ => System.Convert.ToString(value, CultureInfo.InvariantCulture),
         };
@@ -112,7 +123,7 @@ namespace PokeModelExporter.Scarlet
         public int Start, End;
         // Set on commands that act over start..end (blends, shakes); one-shot commands have end = start + 1.
         public bool Ranged;
-        // int, float, bool, string or Vector3.
+        // int, float, bool, string, Vector3 or Vector4 (type 6, Legends Z-A).
         public Dictionary<string, object> Parameters = new Dictionary<string, object>();
     }
 }

@@ -432,6 +432,7 @@ namespace PokeModelExporter.Scarlet
                 case bool b: w.Value(b); break;
                 case string s: w.Value(s); break;
                 case Vector3 x: w.BeginArray().Raw(N(x.X)).Raw(N(x.Y)).Raw(N(x.Z)).EndArray(); break;
+                case Vector4 x: w.BeginArray().Raw(N(x.X)).Raw(N(x.Y)).Raw(N(x.Z)).Raw(N(x.W)).EndArray(); break; // (Z-A's colours: r, g, b, a)
                 default: w.Null(); break;
             }
         }
