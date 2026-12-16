@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.RegularExpressions;
 using PokeModelExporter.Formats;
 
 namespace PokeModelExporter.Scarlet
@@ -234,6 +235,8 @@ namespace PokeModelExporter.Scarlet
                 });
             }
             Log.Add($"trdata: {trainers.Count} trainers, {pokemon} Pokemon ({unknownSpecies} unknown species, {unknownMoves} unknown moves, {unknownItems} unknown items, {unknownAbilities} unknown abilities)");
+            try { Scenes(trainers); }
+            catch (Exception e) { Log.Add("event scenes: " + e.GetBaseException().Message); } // (the teams and table lines stand without them)
             if (unknownItemNames.Count > 0) Log.Add("items Showdown doesn't know: " + string.Join(", ", unknownItemNames));
             return new Dictionary<string, object> { ["format"] = 1L, ["game"] = "sv", ["trainers"] = trainers };
         }
@@ -262,6 +265,123 @@ namespace PokeModelExporter.Scarlet
             }
             Log.Add($"trenv: {result.Count} battle openers");
             return result;
+        }
+
+        // The talk right before a battle (owner 2026-12-16: "Read bosses lines for every boss that applies"), from the event
+        // scripts (EventScenes): main and main_dynamic's functions. The battle's anchor in an event: a call of a battle
+        // function with the trainer's id (the battle functions are learned: the named calls that take a trainer id as an
+        // argument in at least a tenth of their calls), else the first battle call after the event picks the id (the
+        // starter's alternatives: Clavell), else the id's first use. The id may drop "_strong" (sister_01_03_strong is
+        // sister_01_03 in the scripts). Team Star's bosses fight through their base's own battle system, not a call: their
+        // scene is their pre-battle event's (KnownEvents), all of it. -> lines.startScene / startSceneFemale.
+        static readonly Dictionary<string, string> KnownEvents = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["dan_aku_boss_01"] = "ajito_aku_030", ["dan_hono_boss_01"] = "ajito_honoo_030", ["dan_doku_boss_01"] = "ajito_doku_030",
+            ["dan_fairy_boss_01"] = "ajito_fairy_030", ["dan_kakutou_boss_01"] = "ajito_kakutou_030",
+            // (their rematches at the base: dan's "before battle" line, dan_berforebtl_07_<crew>boss_NN, the game's spelling)
+            ["dan_aku_boss_02"] = "dan_berforebtl_07_akuboss", ["dan_hono_boss_02"] = "dan_berforebtl_07_honooboss",
+            ["dan_doku_boss_02"] = "dan_berforebtl_07_dokuboss", ["dan_fairy_boss_02"] = "dan_berforebtl_07_fairyboss",
+            ["dan_kakutou_boss_02"] = "dan_berforebtl_07_kakutouboss",
+        };
+
+        void Scenes(List<object> trainers)
+        {
+            var chunks = new List<LuaChunk>();
+            foreach (var name in new[] { "main", "main_dynamic" })
+                if (_read(string.Format(EventScenes.SvChunk, name)) is byte[] data) chunks.Add(LuaChunk.Read(data));
+            if (chunks.Count == 0) { Log.Add("event scenes: no script chunks"); return; }
+            var functions = chunks.SelectMany(c => c.All()).Select(f => new EventScenes.Flow(f)).ToList();
+            var namelist = Lines("namelist").Select(l => l.Text).ToList();
+            var ids = new HashSet<string>(trainers.Select(t => (string)((Dictionary<string, object>)t)["id"]), StringComparer.Ordinal);
+            // (the event files: every name-like string the scripts use that is a script message file)
+            string root = $"message/dat/{_language}/script/";
+            var fileName = new Regex("^[a-z0-9_]{3,40}$");
+            // (a label's own file is its name less a part or more: gym_mushi_040_mushi_01 in gym_mushi_040)
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var s in functions.SelectMany(f => f.F.Constants.OfType<string>()).Where(s => fileName.IsMatch(s)))
+                for (string n = s; n.Length >= 3 && names.Add(n);)
+                {
+                    int cut = n.LastIndexOf('_');
+                    if (cut <= 0) break;
+                    n = n.Substring(0, cut);
+                }
+            var files = names.Where(s => _read(root + s + ".tbl") != null).OrderBy(s => s, StringComparer.Ordinal).ToList();
+            var text = EventScenes.ScriptText(_read, root, files, namelist);
+            EventScenes.Text Line(string label) => text.TryGetValue(label, out var t) ? t : null;
+
+            // The battle functions.
+            var hits = new Dictionary<string, int>(StringComparer.Ordinal);
+            var totals = new Dictionary<string, int>(StringComparer.Ordinal);
+            var calls = new Dictionary<EventScenes.Flow, List<(int start, string name, List<string> args)>>();
+            var byConstant = new Dictionary<string, List<EventScenes.Flow>>(StringComparer.Ordinal);
+            foreach (var f in functions)
+            {
+                var list = f.Calls().ToList();
+                calls[f] = list;
+                foreach (var c in list)
+                {
+                    totals[c.name] = totals.TryGetValue(c.name, out int n) ? n + 1 : 1;
+                    if (c.args.Any(ids.Contains)) hits[c.name] = hits.TryGetValue(c.name, out int h) ? h + 1 : 1;
+                }
+                foreach (var s in f.F.Constants.OfType<string>().Distinct())
+                    if (ids.Contains(s) || s.Length < 60 && ids.Contains(s + "_strong")) (byConstant.TryGetValue(s, out var l) ? l : byConstant[s] = new List<EventScenes.Flow>()).Add(f);
+            }
+            var battle = new HashSet<string>(hits.Where(kv => kv.Value * 10 >= totals[kv.Key]).Select(kv => kv.Key), StringComparer.Ordinal);
+
+            int found = 0;
+            foreach (Dictionary<string, object> t in trainers)
+            {
+                string id = (string)t["id"], name = (string)t["name"];
+                if (string.IsNullOrEmpty(name)) continue;
+                var me = new HashSet<string>(StringComparer.Ordinal) { name };
+                EventScenes.Scene best = null;
+                if (KnownEvents.TryGetValue(id, out var ev))
+                {
+                    // (the whole event: its lines before the function's last return)
+                    foreach (var f in functions.Where(f => f.F.Constants.OfType<string>().Any(s => s.StartsWith(ev + "_", StringComparison.Ordinal))))
+                    {
+                        int end = Array.FindLastIndex(f.F.Code, i => LuaChunk.OpOf(i) == LuaChunk.Op.RETURN || LuaChunk.OpOf(i) == LuaChunk.Op.RETURN0 || LuaChunk.OpOf(i) == LuaChunk.Op.RETURN1);
+                        if (end < 0) continue;
+                        var scene = EventScenes.Before(f, end, l => l.StartsWith(ev + "_", StringComparison.Ordinal) ? Line(l) : null, me, false);
+                        if (best == null || scene.Lines.Count > best.Lines.Count) { best = scene; best.Where = $"{ev} (known)"; }
+                    }
+                    // (no function names the lines whole, the script building the label from the crew's name: the file's
+                    // lines with that start, in their order)
+                    if (best == null || best.Lines.Count == 0)
+                    {
+                        best = new EventScenes.Scene { Where = $"{ev} (known, by label)" };
+                        foreach (var kv in text.Where(kv => kv.Key.StartsWith(ev + "_", StringComparison.Ordinal) && kv.Value.Speaker != null && me.Contains(kv.Value.Speaker)).OrderBy(kv => kv.Key, StringComparer.Ordinal))
+                            best.Lines.Add(kv.Value.Line);
+                    }
+                }
+                else
+                {
+                    var keys = new List<string> { id };
+                    if (id.EndsWith("_strong", StringComparison.Ordinal)) keys.Add(id.Substring(0, id.Length - 7));
+                    foreach (var f in keys.SelectMany(k => byConstant.TryGetValue(k, out var l) ? l : new List<EventScenes.Flow>()).Distinct())
+                    {
+                        var bc = calls[f].Where(c => battle.Contains(c.name)).ToList();
+                        int anchor;
+                        var literal = bc.Where(c => c.args.Any(keys.Contains)).ToList();
+                        if (literal.Count > 0) anchor = literal[0].start;
+                        else
+                        {
+                            int last = -1;
+                            for (int pc = 0; pc < f.F.Code.Length; pc++) if (keys.Any(k => f.Uses(pc, k))) last = pc;
+                            if (last < 0) continue;
+                            var after = bc.Where(c => c.start > last).ToList();
+                            anchor = after.Count > 0 ? after[0].start : Enumerable.Range(0, f.F.Code.Length).First(pc => keys.Any(k => f.Uses(pc, k)));
+                        }
+                        if (!f.Reachable(anchor)) continue;
+                        var scene = EventScenes.Before(f, anchor, Line, me, true);
+                        if (best == null || scene.Lines.Count > best.Lines.Count) { best = scene; best.Where = $"function at line {f.F.LineDefined}, anchor {anchor}"; }
+                    }
+                }
+                if (best == null || best.Lines.Count == 0) continue;
+                EventScenes.Put((Dictionary<string, object>)t["lines"], best);
+                found++;
+            }
+            Log.Add($"event scenes: {found} trainers with their pre-battle talk ({functions.Count} script functions, {files.Count} message files, {battle.Count} battle calls)");
         }
 
         static string Opener(Dictionary<string, string> openers, string id)

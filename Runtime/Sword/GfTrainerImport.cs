@@ -44,6 +44,14 @@ namespace PokeModelExporter.Sword
     // _LOSE / _AFTER), itemname (line = item number), tokusei (line = ability number). Abilities: Sword/Shield's personal
     // table (pml/personal/personal_total.bin, 0xB0 bytes per row, u16 x3 at 0x18 first / second / hidden; forms from the row
     // at u16 0x1E, the form count at u8 0x20). Let's Go's trainers have no abilities.
+    //
+    // The talk right before a boss's battle (lines.startScene; PokeSim's owner 2026-12-16: "Read bosses lines for every boss
+    // that applies") is script text: message/<language>/script/<file> (.dat + .tbl), shown by the event scripts (64-bit Pawn
+    // AMX: Sword/Shield's script/amx/*.amx, Let's Go's archive/script_amx.gfpak) by label hash. The scripts start a battle
+    // without naming its lines, and a stadium battle's trainer is set apart from them, so which lines are whose is the
+    // caller's list (Scenes: trainer id -> the script text file and its labels, e.g. PokeSim's Assets/Data/BossRush/swsh.json
+    // "lines"); the words are decoded here from the player's own files. Let's Go's script lines open a speaker's turn with
+    // "NAME: "; that prefix is dropped (the face-off names the speaker).
     public sealed class GfTrainerImport
     {
         public enum Game { SwordShield, LetsGo }
@@ -57,6 +65,17 @@ namespace PokeModelExporter.Sword
         readonly Func<string, string> _megaStone;       // a Mega's Showdown species name -> its stone's Showdown name (null = none)
         readonly string _language;
         public readonly List<string> Log = new List<string>();
+
+        // A boss's scripted pre-battle talk (see the header): the script text file and its labels in the order said.
+        public sealed class Scene
+        {
+            public string File = "";
+            public readonly List<string> Labels = new List<string>();
+        }
+
+        // Trainer id (lower case, without TRID_) -> its scene (null: none known).
+        public Dictionary<string, Scene> Scenes;
+        readonly Dictionary<string, Dictionary<string, string>> _scriptText = new Dictionary<string, Dictionary<string, string>>(StringComparer.Ordinal);
 
         static readonly string[] Natures =
         {
@@ -96,6 +115,30 @@ namespace PokeModelExporter.Sword
             foreach (var l in lines) if (!string.IsNullOrEmpty(l.Label) && !d.ContainsKey(l.Label)) d[l.Label] = l.Text;
             return d;
         }
+
+        // A trainer's scene from Scenes, decoded from the player's script text (the labels that exist, in order).
+        List<object> SceneOf(string trainer)
+        {
+            var result = new List<object>();
+            if (Scenes == null || !Scenes.TryGetValue(trainer, out var scene)) return result;
+            if (!_scriptText.TryGetValue(scene.File, out var text))
+            {
+                string prefix = $"message/{_language}/script/{scene.File}";
+                var dat = _read(prefix + ".dat");
+                _scriptText[scene.File] = text = dat != null ? ByLabel(GameText.Read(dat, _read(prefix + ".tbl"))) : new Dictionary<string, string>();
+                if (dat == null) Log.Add($"{trainer}: no script text {prefix}.dat");
+            }
+            foreach (var label in scene.Labels)
+            {
+                if (text.TryGetValue(label, out var line) && !string.IsNullOrEmpty(line)) result.Add(_game == Game.LetsGo ? Speaker.Replace(line, "") : line);
+                else Log.Add($"{trainer}: no line {label} in script text {scene.File}");
+            }
+            return result;
+        }
+
+        // Let's Go's speaker prefix at the start of a script line: "BROCK: ", "LT. SURGE: ", "???: ", the rival's "[VAR 01CD(0001)]: ".
+        static readonly System.Text.RegularExpressions.Regex Speaker =
+            new System.Text.RegularExpressions.Regex(@"^(?:\[VAR [^\]]+\]|\?\?\?|[A-Z][A-Z0-9 .'\u2019&-]*): ");
 
         static string Line(List<GameText.Line> lines, int n) => n >= 0 && n < lines.Count && !string.IsNullOrEmpty(lines[n].Text) ? lines[n].Text : null;
         static int U16(byte[] b, int o) => b[o] | b[o + 1] << 8;
@@ -149,6 +192,8 @@ namespace PokeModelExporter.Sword
                 var lines = new Dictionary<string, object>();
                 foreach (var (k, suffix) in new[] { ("start", "FIGHT_START"), ("lose", "FIGHT_LOSE"), ("after", "FIGHT_AFTER") })
                     if (said.TryGetValue($"{label}_TRMSG_{suffix}", out var line) && !string.IsNullOrEmpty(line)) lines[k] = line;
+                var scene = SceneOf(key.ToLowerInvariant());
+                if (scene.Count > 0) lines["startScene"] = scene;
                 string intro = "";
                 if (_game == Game.SwordShield && _read($"trainer/trainer_type/trainer_type_{classNo:000}.bin") is byte[] tt && tt.Length > 0xA0)
                 {

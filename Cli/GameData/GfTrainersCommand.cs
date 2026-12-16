@@ -1,6 +1,9 @@
-// trainers-swsh / trainers-lgpe --dex <dex.json> --out <file.json> [--swsh <folder> | --lgpe <folder>]: Sword/Shield's or Let's Go's
-// trainers (GfTrainerImport) in PokeSim's trainer format, names in Showdown's from PokeSim's dex.json (Boss Rush). The game
-// folder defaults to <games>/sword-shield, or the Let's Go folder under <games> (LgpeGame.FindFolder).
+// trainers-swsh / trainers-lgpe --dex <dex.json> --out <file.json> [--swsh <folder> | --lgpe <folder>] [--scenes <list.json>]:
+// Sword/Shield's or Let's Go's trainers (GfTrainerImport) in PokeSim's trainer format, names in Showdown's from PokeSim's
+// dex.json (Boss Rush). The game folder defaults to <games>/sword-shield, or the Let's Go folder under <games>
+// (LgpeGame.FindFolder). --scenes: the bosses' pre-battle talk by script text label (any JSON whose objects carry
+// "lines": { "gym01l_01": { "scene": ["<script text file>", ["<label>", ...]] } }, e.g. PokeSim's
+// Assets/Data/BossRush/swsh.json); the words are decoded from the game's script text into lines.startScene.
 
 using System;
 using System.Collections.Generic;
@@ -14,7 +17,7 @@ public static class GfTrainersCommand
     public static int Run(List<string> rest, string games)
     {
         bool swsh = rest[0] == "trainers-swsh";
-        int dx = rest.IndexOf("--dex"), o = rest.IndexOf("--out"), g = rest.IndexOf(swsh ? "--swsh" : "--lgpe");
+        int dx = rest.IndexOf("--dex"), o = rest.IndexOf("--out"), g = rest.IndexOf(swsh ? "--swsh" : "--lgpe"), sc = rest.IndexOf("--scenes");
         if (dx < 0 || o < 0) { Console.Error.WriteLine(rest[0] + " --dex <dex.json> --out <file.json> [" + (swsh ? "--swsh" : "--lgpe") + " <game folder>]"); return 1; }
         string folder = g >= 0 ? rest[g + 1] : swsh ? Path.Combine(games, "sword-shield") : LgpeGame.FindFolder(games);
         Func<string, byte[]> read;
@@ -70,6 +73,7 @@ public static class GfTrainersCommand
             english => items.TryGetValue(ToId(english), out var name) ? name : null,
             english => abilities.TryGetValue(ToId(english), out var name) ? name : null,
             mega => stones.TryGetValue(mega, out var stone) ? stone : null);
+        if (sc >= 0) import.Scenes = ReadScenes(rest[0], rest[sc + 1]);
         var result = import.Run();
         string outFile = Path.GetFullPath(rest[o + 1]);
         Directory.CreateDirectory(Path.GetDirectoryName(outFile));
@@ -78,5 +82,37 @@ public static class GfTrainersCommand
         foreach (var line in import.Log) Console.WriteLine(line);
         Console.WriteLine($"{rest[0]} -> {outFile}");
         return 0;
+    }
+
+    // Every "lines" object anywhere in the file: trainer id -> its scene ["<script text file>", ["<label>", ...]].
+    static Dictionary<string, GfTrainerImport.Scene> ReadScenes(string command, string path)
+    {
+        var result = new Dictionary<string, GfTrainerImport.Scene>(StringComparer.Ordinal);
+        if (!File.Exists(path)) { Console.WriteLine($"{command}: no scene list at {path}"); return result; }
+        using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path));
+        void Walk(System.Text.Json.JsonElement e)
+        {
+            if (e.ValueKind == System.Text.Json.JsonValueKind.Array) { foreach (var x in e.EnumerateArray()) Walk(x); return; }
+            if (e.ValueKind != System.Text.Json.JsonValueKind.Object) return;
+            foreach (var prop in e.EnumerateObject())
+            {
+                if (prop.Name == "lines" && prop.Value.ValueKind == System.Text.Json.JsonValueKind.Object)
+                {
+                    foreach (var tr in prop.Value.EnumerateObject())
+                    {
+                        if (tr.Value.ValueKind != System.Text.Json.JsonValueKind.Object || !tr.Value.TryGetProperty("scene", out var s)
+                            || s.ValueKind != System.Text.Json.JsonValueKind.Array || s.GetArrayLength() != 2
+                            || s[0].ValueKind != System.Text.Json.JsonValueKind.String || s[1].ValueKind != System.Text.Json.JsonValueKind.Array) continue;
+                        var scene = new GfTrainerImport.Scene { File = s[0].GetString() };
+                        foreach (var label in s[1].EnumerateArray()) if (label.ValueKind == System.Text.Json.JsonValueKind.String) scene.Labels.Add(label.GetString());
+                        result[tr.Name] = scene;
+                    }
+                }
+                else Walk(prop.Value);
+            }
+        }
+        Walk(doc.RootElement);
+        Console.WriteLine($"{command}: pre-battle scenes for {result.Count} trainers from {path}");
+        return result;
     }
 }

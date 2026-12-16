@@ -433,6 +433,10 @@ namespace PokeModelExporter.Scarlet
                 if (first.text != null) { ((Dictionary<string, object>)tr["lines"])["start"] = first.text; starts++; }
             }
 
+            int scenes = 0;
+            try { scenes = Scenes(all, namelist.Select(l => l.Text).ToList()); }
+            catch (Exception e) { Log.Add("event scenes: " + e.GetBaseException().Message); } // (the teams and table lines stand without them)
+
             var nameTable = new SortedDictionary<string, object>(StringComparer.Ordinal);
             foreach (var kv in names)
                 if (!string.IsNullOrEmpty(kv.Value) && !kv.Key.StartsWith("msg_", StringComparison.Ordinal)) nameTable[kv.Key] = kv.Value;
@@ -443,6 +447,67 @@ namespace PokeModelExporter.Scarlet
                 ["format"] = 1L, ["game"] = "za", ["trainers"] = trainers,
                 ["names"] = nameTable.ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal),
             };
+        }
+
+        // The talk right before a battle (owner 2026-12-16: "Read bosses lines for every boss that applies"), from the event
+        // scripts (EventScenes; script/lua/bin/release/event_ik/event_ik.blua). A trainer's event is the longest prefix of its
+        // trid with talk lines (msg_<event>_talk_NN: Ev_sub_061_010 for Mie); its functions that show them start the battle
+        // at the "VS ready" sound (EV_CMN_VS_READY_0n / SYS_SE_BLOCK_VS_READY), else at their end (the battle follows the
+        // event); a function that plays the battle's end sound (EV_CMN_VS_END) before its first line and has no "VS ready" is
+        // the event after a battle and is skipped. The in-battle lines (_btl) aren't the talk before it. A tag battle's
+        // event serves both partners, each their own lines. -> lines.startScene / startSceneFemale (Team MZ's _m / _f).
+        int Scenes(List<Dictionary<string, object>> trainers, IList<string> namelist)
+        {
+            var data = _read(string.Format(EventScenes.SvChunk, "event_ik"));
+            if (data == null) { Log.Add("event scenes: no event_ik chunk"); return 0; }
+            var functions = LuaChunk.Read(data).All().Select(f => new EventScenes.Flow(f)).ToList();
+            string root = $"{MessageRoot}{_language}/";
+            // (every folder but common/: script/ for the story, sk/ for the DLC)
+            var files = _fileNames.Where(n => n.StartsWith(root, StringComparison.Ordinal) && !n.StartsWith(root + "common/", StringComparison.Ordinal) && n.EndsWith(".dat", StringComparison.Ordinal))
+                .Select(n => n.Substring(root.Length, n.Length - root.Length - 4)).Distinct().ToList();
+            var text = EventScenes.ScriptText(_read, root, files, namelist);
+            var talk = new System.Text.RegularExpressions.Regex(@"^msg_(Ev_.+?)_talk_");
+            var events = new HashSet<string>(text.Keys.Select(k => talk.Match(k)).Where(m => m.Success).Select(m => m.Groups[1].Value), StringComparer.Ordinal);
+            var byEvent = new Dictionary<string, List<EventScenes.Flow>>(StringComparer.Ordinal);
+            foreach (var f in functions)
+                foreach (var ev in f.F.Constants.OfType<string>().Select(s => talk.Match(s)).Where(m => m.Success).Select(m => m.Groups[1].Value).Distinct())
+                    (byEvent.TryGetValue(ev, out var l) ? l : byEvent[ev] = new List<EventScenes.Flow>()).Add(f);
+            static bool IsReturn(uint i) => LuaChunk.OpOf(i) == LuaChunk.Op.RETURN || LuaChunk.OpOf(i) == LuaChunk.Op.RETURN0 || LuaChunk.OpOf(i) == LuaChunk.Op.RETURN1;
+
+            int found = 0;
+            foreach (var tr in trainers)
+            {
+                string id = (string)tr["id"], name = (string)tr["name"];
+                if (string.IsNullOrEmpty(name)) continue;
+                string ev = EventOf(id, byEvent);
+                if (ev == null) continue;
+                string prefix = "msg_" + ev + "_";
+                EventScenes.Text Line(string label) =>
+                    label.StartsWith(prefix, StringComparison.Ordinal) && label.IndexOf("_btl", prefix.Length - 1, StringComparison.Ordinal) < 0 && text.TryGetValue(label, out var t) ? t : null;
+                var me = new HashSet<string>(StringComparer.Ordinal) { name };
+                EventScenes.Scene best = null;
+                foreach (var f in byEvent[ev])
+                {
+                    int ready = -1, end = -1, first = -1;
+                    for (int pc = 0; pc < f.F.Code.Length; pc++)
+                        foreach (var s in f.Strings(pc))
+                        {
+                            if (ready < 0 && (s.StartsWith("EV_CMN_VS_READY", StringComparison.Ordinal) || s == "SYS_SE_BLOCK_VS_READY")) ready = pc;
+                            if (end < 0 && s == "EV_CMN_VS_END") end = pc;
+                            if (first < 0 && s.StartsWith(prefix, StringComparison.Ordinal)) first = pc;
+                        }
+                    if (ready < 0 && end >= 0 && end < first) continue;
+                    int anchor = ready >= 0 ? ready : Array.FindLastIndex(f.F.Code, IsReturn);
+                    if (anchor < 0 || !f.Reachable(anchor)) continue;
+                    var scene = EventScenes.Before(f, anchor, Line, me, false);
+                    if (best == null || scene.Lines.Count > best.Lines.Count) { best = scene; best.Where = $"{ev}, function at line {f.F.LineDefined}, anchor {anchor}"; }
+                }
+                if (best == null || best.Lines.Count == 0) continue;
+                EventScenes.Put((Dictionary<string, object>)tr["lines"], best);
+                found++;
+            }
+            Log.Add($"event scenes: {found} trainers with their pre-battle talk ({functions.Count} script functions, {events.Count} events with talk)");
+            return found;
         }
 
         static List<object> Stats(Dictionary<string, object> d)

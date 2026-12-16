@@ -1,6 +1,7 @@
 // trainers-usum --dex <dex.json> --out <file.json> [--usum <RomFS folder>] [--lines <list.json>]: Ultra Sun/Moon's trainers
 // (UsumTrainerImport) in PokeSim's trainer format, names in Showdown's from PokeSim's dex.json (Boss Rush). --lines: a list
-// of battle line numbers per trainer (any JSON whose objects carry "lines": { "tr023": { "lose": 32, "start": [127, 8] } },
+// of battle line numbers per trainer (any JSON whose objects carry "lines": { "tr023": { "lose": 32, "start": [127, 8],
+// "scene": [127, [2, 3, 8]] } }; scene: the pre-battle talk, story file and the boss's lines in it -> lines.startScene),
 // e.g. PokeSim's Assets/Data/BossRush/usum.json); their words are decoded from the game's text. The RomFS defaults to the one under
 // <games>/ultra-sun-moon (UsumTrainerImport.FindRomFs). Without one it says so and writes nothing (exit 0: a host without
 // the game has no Ultra Sun/Moon bosses, not a failed conversion).
@@ -97,6 +98,12 @@ public static class UsumTrainersCommand
                         {
                             line.StartFile = start[0].GetInt32();
                             line.StartLine = start[1].GetInt32();
+                        }
+                        if (tr.Value.TryGetProperty("scene", out var scene) && scene.ValueKind == System.Text.Json.JsonValueKind.Array && scene.GetArrayLength() == 2
+                            && scene[0].ValueKind == System.Text.Json.JsonValueKind.Number && scene[1].ValueKind == System.Text.Json.JsonValueKind.Array)
+                        {
+                            line.SceneFile = scene[0].GetInt32();
+                            foreach (var n in scene[1].EnumerateArray()) if (n.ValueKind == System.Text.Json.JsonValueKind.Number) line.SceneLines.Add(n.GetInt32());
                         }
                         result[index] = line;
                     }

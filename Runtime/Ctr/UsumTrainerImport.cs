@@ -28,7 +28,9 @@ namespace PokeModelExporter.Ctr
     // are not linked to trainers by any table in the files (the field scripts pick them), so the caller may pass a list of
     // line numbers per trainer (BattleLines, e.g. PokeSim's Assets/Data/BossRush/usum.json "lines"): lose = a line of the
     // trainer text (a/0/3/<language> file 109), start = (file, line) of the story text (a/0/4/<language>). The words are
-    // decoded here from the player's own files; the list holds numbers only. Without one, "lines" stays empty.
+    // decoded here from the player's own files; the list holds numbers only. Without one, "lines" stays empty. scene = the
+    // talk right before the battle (owner 2026-12-16: "Read bosses lines for every boss that applies"): story file and the
+    // boss's own lines in it, in the order said (the field scripts show them by line number), -> lines.startScene.
     public sealed class UsumTrainerImport
     {
         public const string ClassGarc = "a/1/0/5", DataGarc = "a/1/0/6", PokeGarc = "a/1/0/7", PersonalGarc = "a/0/1/7", TextGarc = "a/0/3/2";
@@ -38,7 +40,8 @@ namespace PokeModelExporter.Ctr
         // A trainer's battle lines by number (see the header): Lose a line of file 109, Start (story file, line); -1 = none.
         public sealed class BattleLine
         {
-            public int Lose = -1, StartFile = -1, StartLine = -1;
+            public int Lose = -1, StartFile = -1, StartLine = -1, SceneFile = -1;
+            public readonly List<int> SceneLines = new List<int>();
         }
 
         // Trainer index -> its lines (null: none known).
@@ -251,6 +254,18 @@ namespace PokeModelExporter.Ctr
                 if (!_storyFiles.TryGetValue(b.StartFile, out var file)) _storyFiles[b.StartFile] = file = Text(_story, b.StartFile);
                 if (b.StartLine >= 0 && b.StartLine < file.Count && !string.IsNullOrEmpty(file[b.StartLine])) said["start"] = file[b.StartLine];
                 else Log.Add($"tr{trainer:000}: start line {b.StartFile}:{b.StartLine} isn't in the story text");
+            }
+            if (b.SceneFile >= 0 && b.SceneLines.Count > 0)
+            {
+                if (_story == null) _story = Ctr.Garc.Read(Garc(_romfs, StoryGarc));
+                if (!_storyFiles.TryGetValue(b.SceneFile, out var file)) _storyFiles[b.SceneFile] = file = Text(_story, b.SceneFile);
+                var scene = new List<object>();
+                foreach (int n in b.SceneLines)
+                {
+                    if (n >= 0 && n < file.Count && !string.IsNullOrEmpty(file[n])) scene.Add(file[n]);
+                    else Log.Add($"tr{trainer:000}: scene line {b.SceneFile}:{n} isn't in the story text");
+                }
+                if (scene.Count > 0) said["startScene"] = scene;
             }
             return said;
         }
