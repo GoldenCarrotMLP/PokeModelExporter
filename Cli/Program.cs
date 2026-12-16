@@ -1243,14 +1243,18 @@ switch (rest[0])
         Console.WriteLine($"{glb.Length / 1024} KB -> {outFile}");
         break;
     }
-    case "za-person": // za-person <model path, e.g. ik_chara/model_uq/tr0021_00_co_boss/tr0021_00.trmdl | a people's set, e.g. cc0003_adl_m> --out <dir> (with --game <legends-za>): <id>.glb (the body) + <id>_set.glb + <id>_channels.txt (ZaPeople)
+    case "za-person": // za-person <model path, e.g. ik_chara/model_uq/tr0021_00_co_boss/tr0021_00.trmdl | a class preset, e.g. ik_chara/sav_cc_vr/tr0050_00_fa01/tr0050_00_fa01_ra03.ccdata | a people's set, e.g. cc0003_adl_m> --out <dir> (with --game <legends-za>): <id>.glb (the body) + <id>_set.glb + <id>_channels.txt (ZaPeople; a preset wears the people's set its recipe names, ZaPresets)
     {
         string dir = rest[rest.IndexOf("--out") + 1];
         Directory.CreateDirectory(dir);
-        var source = rest[1].EndsWith(".trmdl") ? ZaPeople.SourceFor(rest[1]) : ZaPeople.PeopleSource(rest[1]);
+        bool preset = ZaPresets.IsPreset(rest[1]);
+        var recipe = preset ? ZaPresets.RecipeOf(archive.Read, rest[1], out _) : null;
+        if (preset && recipe?.BodySet == null) { Console.Error.WriteLine("no recipe (or no body set in it): " + rest[1]); return 1; }
+        var source = preset ? ZaPeople.PeopleSource(recipe.BodySet)?.WornBy(rest[1]) : rest[1].EndsWith(".trmdl") ? ZaPeople.SourceFor(rest[1]) : ZaPeople.PeopleSource(rest[1]);
         if (source == null) { Console.Error.WriteLine("not a Legends Z-A person or set: " + rest[1]); return 1; }
-        bool own = ZaPeople.HasBattleSet(archive.Read, source);
-        if (rest[1].EndsWith(".trmdl"))
+        if (preset) Console.WriteLine($"{source.Name}: body {recipe.Base}, parts {string.Join(", ", recipe.Parts.Select(p => p.Model))}, wears {recipe.BodySet}, motion halves {string.Join(", ", recipe.Motions.Select(m => m.folder + "/" + m.prefix))}");
+        bool own = preset || ZaPeople.HasBattleSet(archive.Read, source);
+        if (preset || rest[1].EndsWith(".trmdl"))
         {
             var body = ZaPeople.ExportBody(archive.Read, rest[1], own ? source : null);
             if (body == null) { Console.Error.WriteLine("not found: " + rest[1]); return 1; }

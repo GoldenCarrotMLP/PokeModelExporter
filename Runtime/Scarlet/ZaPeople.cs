@@ -45,7 +45,9 @@ namespace PokeModelExporter.Scarlet
         // for left); the eyes' lid-shadow map (EyelidShadowMaskMap) and iris depth (ParallaxMap) shipped, their highlight
         // no longer baked into the iris but its own map at its own UV slide (UVScaleOffset1 about UVCenter1: "#h" channels).
         // 4 (grs1): the props the person's visoff01_loop clip hides (Grisham's teapot and cup) hidden at rest (HideProps).
-        public const int Version = 4;
+        // 5 (zab2): the trainer classes' presets assembled from their parts (ZaPresets: "ik_chara/sav_cc_vr/<template>/
+        // <template>_raNN.ccdata"), their sets with the parts' own halves (the dress's cloth bones, the face's blink).
+        public const int Version = 5;
 
         public const string RivalBody = "ik_chara/motion_cc_base/rv/tr0001_00_rival_f", RivalPrefix = "tr0001_00";
 
@@ -59,8 +61,11 @@ namespace PokeModelExporter.Scarlet
 
             // This set's clips on another model's skeleton, with that model's own folder for what the set lacks (its blink):
             // a person without battle clips wearing a people's set, or its other outfit's (PokeSim's ZaTrainerTable.Wears).
+            // A preset (ZaPresets) adds its parts' halves when its clips are read (ReadClips: the recipe names them).
             public Source WornBy(string modelPath)
             {
+                if (ZaPresets.IsPreset(modelPath))
+                    return new Source { Model = modelPath, Folder = Folder, Prefix = Prefix, OtherFolder = OtherFolder, OtherPrefix = OtherPrefix, Name = ZaPresets.IdOf(modelPath) };
                 var own = SourceFor(modelPath);
                 if (own == null) return null;
                 bool rival = own.OtherFolder != null;
@@ -135,14 +140,29 @@ namespace PokeModelExporter.Scarlet
         // helper nodes the clips' scales need, the same as the set's skeleton gets).
         public static SwshPeople.Body ExportBody(Func<string, byte[]> readArchive, string modelPath, Source set = null)
         {
-            var read = Folder(readArchive, modelPath, out string file);
-            if (read(file) == null) return null;
             var result = new SwshPeople.Body();
-            var model = TrinityModelReader.Read(file, read);
-            try { TrinityModelReader.ReadIntParameters(file, read, model, uvIndices: true); }
-            catch (Exception) { }
-            try { ColorTables(file, read, model, result.Notes); }
-            catch (Exception e) { result.Notes.Add("colour tables: " + e.Message); }
+            ModelData model;
+            Func<string, byte[]> read;
+            if (ZaPresets.IsPreset(modelPath))
+            {
+                // (a trainer class's preset: its parts on its body, the colour preset in the materials' Ints; textures by
+                // archive path)
+                model = ZaPresets.Assemble(readArchive, modelPath, result.Notes);
+                if (model == null) return null;
+                read = readArchive;
+                try { ColorTables(model, read, m => m.Ints, result.Notes); }
+                catch (Exception e) { result.Notes.Add("colour tables: " + e.Message); }
+            }
+            else
+            {
+                read = Folder(readArchive, modelPath, out string file);
+                if (read(file) == null) return null;
+                model = TrinityModelReader.Read(file, read);
+                try { TrinityModelReader.ReadIntParameters(file, read, model, uvIndices: true); }
+                catch (Exception) { }
+                try { ColorTables(file, read, model, result.Notes); }
+                catch (Exception e) { result.Notes.Add("colour tables: " + e.Message); }
+            }
             if (set != null) model.Animations.AddRange(ReadClips(readArchive, set, model, result.Notes).Select(c => c.Clip));
             HideProps(readArchive, modelPath, model, result.Notes);
             ScaleCompensation.Apply(model);
@@ -220,13 +240,19 @@ namespace PokeModelExporter.Scarlet
             if (!model.Materials.Any(m => m.ShaderOptions.TryGetValue("EnableColorTableMap", out var on) && on == "True")) return;
             var ints = TrinityModelReader.Read(file, read, lod: -1);
             TrinityModelReader.ReadIntParameters(file, read, ints);
+            ColorTables(model, read, m => ints.Materials.FirstOrDefault(x => x.Name == m.Name)?.Ints, notes);
+        }
+
+        // (zab2) The same with each material's integer parameters given (a preset's: its colour preset already in them).
+        static void ColorTables(ModelData model, Func<string, byte[]> read, Func<MaterialData, Dictionary<string, int>> intsOf, List<string> notes)
+        {
             foreach (var m in model.Materials)
             {
                 if (!m.ShaderOptions.TryGetValue("EnableColorTableMap", out var on) || on != "True" || !m.Textures.TryGetValue("ColorTableMap", out var tableFile)) continue;
                 var bytes = read(tableFile);
                 if (bytes == null) { notes.Add($"{m.Name}: no colour table {tableFile}"); continue; }
                 var table = Formats.Bntx.Read(bytes);
-                var values = ints.Materials.FirstOrDefault(x => x.Name == m.Name)?.Ints ?? new Dictionary<string, int>();
+                var values = intsOf(m) ?? new Dictionary<string, int>();
                 int columns = Math.Max(1, values.TryGetValue("ColorTableDivideNumber", out int d) ? d : 1);
                 for (int layer = 1; layer <= 4; layer++)
                 {
@@ -255,10 +281,20 @@ namespace PokeModelExporter.Scarlet
         public static SwshPeople.Set ExportSet(Func<string, byte[]> readArchive, Source source)
         {
             if (source == null) return null;
-            var read = Folder(readArchive, source.Model, out string file);
-            if (read(file) == null) return null;
             var result = new SwshPeople.Set();
-            var model = TrinityModelReader.Read(file, read, lod: -1); // (the skeleton and the materials: the eyes' rest)
+            ModelData model;
+            if (ZaPresets.IsPreset(source.Model))
+            {
+                // (a preset: its assembled skeleton, the parts' bones included, and materials)
+                model = ZaPresets.Assemble(readArchive, source.Model, result.Notes, meshes: false);
+                if (model == null) return null;
+            }
+            else
+            {
+                var read = Folder(readArchive, source.Model, out string file);
+                if (read(file) == null) return null;
+                model = TrinityModelReader.Read(file, read, lod: -1); // (the skeleton and the materials: the eyes' rest)
+            }
             var clips = ReadClips(readArchive, source, model, result.Notes);
             if (!clips.Any(c => c.Clip.Name.EndsWith("_battlewait01_loop", StringComparison.Ordinal))) return null;
             var eyes = EyeMaterials(model);
@@ -292,20 +328,28 @@ namespace PokeModelExporter.Scarlet
         {
             var bones = new HashSet<string>(model.Nodes.Select(n => n.Name));
             var list = new List<ClipData>();
+            // The other halves: a rival's own; a preset's parts' (zab2: the face's own clips, its blink and the eyes' curves,
+            // under its own prefix; the dress's and hair's cloth bones under the worn set's prefix, where the game has them).
+            var halves = new List<(string folder, string prefix)>();
+            if (source.OtherFolder != null) halves.Add((source.OtherFolder, source.OtherPrefix));
+            if (ZaPresets.IsPreset(source.Model) && ZaPresets.RecipeOf(readArchive, source.Model, out _) is ZaPresets.Recipe recipe)
+                foreach (var (kind, folder, prefix) in recipe.Motions)
+                    halves.Add((folder, kind == "face" ? prefix : source.Prefix));
             foreach (var (clipName, part) in Parts)
             {
                 string number = clipName.Substring(0, 5), name = $"{source.Name}_{number}_{part}";
                 var body = readArchive($"{source.Folder}/{source.Prefix}_{clipName}.tranm");
-                var other = source.OtherFolder != null ? readArchive($"{source.OtherFolder}/{source.OtherPrefix}_{clipName}.tranm") : null;
-                if (body == null && other == null) continue;
+                var others = halves.Select(h => readArchive($"{h.folder}/{h.prefix}_{clipName}.tranm")).Where(x => x != null).ToList();
+                if (body == null && others.Count == 0) continue;
                 AnimationData clip;
                 try
                 {
-                    clip = TrinityAnimationReader.Read(body ?? other, name);
-                    if (body != null && other != null)
+                    clip = TrinityAnimationReader.Read(body ?? others[0], name);
+                    var have = new HashSet<string>(clip.Tracks.Select(t => t.Bone));
+                    foreach (var other in others)
                     {
+                        if (body == null && other == others[0]) continue;
                         var more = TrinityAnimationReader.Read(other, name);
-                        var have = new HashSet<string>(clip.Tracks.Select(t => t.Bone));
                         foreach (var t in more.Tracks) if (have.Add(t.Bone)) clip.Tracks.Add(t);
                         clip.FrameCount = Math.Max(clip.FrameCount, more.FrameCount);
                     }
@@ -316,7 +360,7 @@ namespace PokeModelExporter.Scarlet
                 clip.Events.Clear();
                 var curves = new AnimationData { Name = name };
                 // (the eyes' curves: its own half's where it has one, else the body clip's)
-                var tracm = (source.OtherFolder != null ? readArchive($"{source.OtherFolder}/{source.OtherPrefix}_{clipName}.tracm") : null)
+                var tracm = halves.Select(h => readArchive($"{h.folder}/{h.prefix}_{clipName}.tracm")).FirstOrDefault(x => x != null)
                     ?? readArchive($"{source.Folder}/{source.Prefix}_{clipName}.tracm");
                 if (tracm != null)
                     try { TrinityCurveReader.Read(tracm, curves); }
