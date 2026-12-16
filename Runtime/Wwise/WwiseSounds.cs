@@ -18,7 +18,7 @@ namespace PokeModelExporter.Wwise
     // containers (every child at once). Sounds routed to the controller's vibration (Motion_Bus: HD rumble tracks, 4-channel
     // low tones layered under SV's Terastal sounds) are left out: through speakers they sound like a synth.
     // Music switches on game states (the ambience beds) pick the decision-tree path matching the switches asked for.
-    public sealed class WwiseSounds
+    public sealed partial class WwiseSounds
     {
         readonly string _folder;
         readonly Dictionary<string, Bank> _banks = new Dictionary<string, Bank>(StringComparer.OrdinalIgnoreCase);
@@ -166,7 +166,7 @@ namespace PokeModelExporter.Wwise
             {
                 uint size = BitConverter.ToUInt32(d, p);
                 if (size == 0 || size % 12 != 0 || p + 5 + size != end) continue;
-                for (int depth = 1; depth <= 6; depth++)
+                for (int depth = 1; depth <= 10; depth++)
                 {
                     int at = p - 5 * depth - 4;
                     if (at < obj.Offset + 4 || BitConverter.ToUInt32(d, at) != depth) continue;

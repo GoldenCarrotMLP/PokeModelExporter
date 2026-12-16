@@ -102,6 +102,47 @@ if (rest[0] == "audio") // audio <bank> <EVENT_NAME>... --out <dir> [--switch IN
     return 0;
 }
 
+if (rest[0] == "music") // music <bank> <EVENT> [--switch A,B[;C,D...]] [--from-first] [--plan] --out <file.wav> --vgmstream <vgmstream-cli.exe>: an interactive-music theme (WwiseSounds.Music) as one WAV with its loop (printed; a smpl chunk too)
+{
+    string folder = PokeModelExporter.Wwise.WwiseSounds.FindFolder(gameFolder);
+    if (folder == null) { Console.Error.WriteLine($"No audio/wwise/bin/Switch/Init.bnk under {gameFolder}"); return 1; }
+    int o = rest.IndexOf("--out"), v = rest.IndexOf("--vgmstream"), sw = rest.IndexOf("--switch");
+    var chain = sw >= 0 ? rest[sw + 1].Split(';').Select(s => s.Split(',')).ToList() : new List<string[]>();
+    var sounds = new PokeModelExporter.Wwise.WwiseSounds(folder);
+    var plan = sounds.Music(rest[1], rest[2], chain, rest.Contains("--from-first"));
+    Console.WriteLine(rest.Contains("--plan") ? PokeModelExporter.Wwise.WwiseSounds.Describe(plan) : plan == null ? "no music" : $"loop {plan.LoopStart:0} .. {plan.LoopEnd:0} ms, {plan.Clips.Count} clips, {plan.Sources.Count()} sources");
+    if (plan == null || o < 0 || v < 0) return plan == null ? 1 : 0;
+    string temp = Path.Combine(Path.GetTempPath(), "pokesim-music-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+    Directory.CreateDirectory(temp);
+    try
+    {
+        var mixed = PokeModelExporter.Wwise.WwiseSounds.Mix(plan, m =>
+        {
+            string wem = Path.Combine(temp, m.Id + ".wem"), wav = Path.ChangeExtension(wem, ".wav");
+            File.WriteAllBytes(wem, sounds.Read(m));
+            var run = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(rest[v + 1], $"-o \"{wav}\" \"{wem}\"")
+                { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true });
+            run.StandardOutput.ReadToEnd();
+            run.WaitForExit();
+            return File.Exists(wav) ? PokeModelExporter.Wwise.WwiseSounds.ReadWav16(File.ReadAllBytes(wav)) : null;
+        });
+        if (mixed == null) { Console.Error.WriteLine("a source didn't decode"); return 1; }
+        var (data, ch, rate, ls, le) = mixed.Value;
+        using var w = new BinaryWriter(File.Create(rest[o + 1]));
+        w.Write(System.Text.Encoding.ASCII.GetBytes("RIFF")); w.Write(36 + data.Length * 2 + 68); w.Write(System.Text.Encoding.ASCII.GetBytes("WAVEfmt "));
+        w.Write(16); w.Write((short)1); w.Write((short)ch); w.Write(rate); w.Write(rate * ch * 2); w.Write((short)(ch * 2)); w.Write((short)16);
+        w.Write(System.Text.Encoding.ASCII.GetBytes("smpl")); w.Write(60); w.Write(new byte[28]); w.Write(1); w.Write(0);
+        w.Write(0); w.Write(0); w.Write(ls); w.Write(le - 1); w.Write(0); w.Write(0);
+        w.Write(System.Text.Encoding.ASCII.GetBytes("data")); w.Write(data.Length * 2);
+        var bytes = new byte[data.Length * 2];
+        Buffer.BlockCopy(data, 0, bytes, 0, bytes.Length);
+        w.Write(bytes);
+        Console.WriteLine($"{ch} ch {rate} Hz, {data.Length / ch} frames, loop {ls} .. {le} -> {rest[o + 1]}");
+    }
+    finally { try { Directory.Delete(temp, true); } catch (IOException) { } }
+    return 0;
+}
+
 if (rest[0] == "audiotree") // audiotree <bank> <EVENT_NAME>... [--names <wwnames .txt>]: every switch entry, take and media an event can play
 {
     string folder = PokeModelExporter.Wwise.WwiseSounds.FindFolder(gameFolder);
