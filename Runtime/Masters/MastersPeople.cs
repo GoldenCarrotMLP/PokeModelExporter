@@ -583,6 +583,10 @@ namespace PokeModelExporter.Masters
         //   110_direct the order; 110_switch_out (the ball raised, kept in the hand) the recall; 222_pose_03_battlefin the win.
         //   110_shot_battle is a one-frame still (0.02-0.04 s), not a throw: left out. No actor has a loss: PokeSim borrows
         //   Scarlet/Violet's (TrainerMotions.Masters). The quick blink is the face clip 310_uv_01 (0.2 s: half, shut, open).
+        //   (trainerpose round 3, PokeSim owner 2026-12-16: "If they walk in place then we move them ourselves") The lobby's
+        //   stand 220_land_1, walk 220_walk_1 and run 221_run_1 as Scarlet/Violet's field parts, for a player who chose the set:
+        //   like every Masters clip they play in place, so PokeSim reads their pace off the feet (TrainerMotions.FeetPace). Of the
+        //   1042 actors with a battle idle all have the stand and the walk, 617 the run.
         static readonly (string clip, string part, int number)[] Parts =
         {
             ("idle", "battlewait01_loop", 10010),
@@ -592,6 +596,9 @@ namespace PokeModelExporter.Masters
             ("direct", "order01", 11000),
             ("switch_out", "ballreturn01_start", 11002),
             ("222_pose_03_battlefin", "win01_start", 11022),
+            ("220_land_1", "defaultwait01_loop", 0),
+            ("220_walk_1", "walk01_loop", 30),
+            ("221_run_1", "run01_loop", 70),
         };
 
         // The parts held after a one-shot clip (its last frame, two frames long): the entrance's pose (its loop), the recall's
