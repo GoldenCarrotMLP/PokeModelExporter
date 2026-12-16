@@ -59,6 +59,28 @@ namespace PokeModelExporter.Sword
 
         public static bool HasBattleSet(SwshGame game, string id) => game?.FindFile(MotionFolder + id + "_" + Short(id) + "_battle01.gfpak") != null;
 
+        // (trainerpose round 2, PokeSim owner 2026-12-15: "my walking/idle/running should be the same as the poke kid girl") The
+        // person's field clips (<id>_<short>_field01.gfpak: all 151 people have one) for the set (ExportSet): the stand
+        // fi0001_wait01_loop, the walk fi0060_walk01_loop and the run fi0070_run01_loop under Scarlet/Violet's field names
+        // (FieldPartOf), so a player wearing the set walks as the person does. Their Origin carries the travel (the Poké Kid
+        // girl's walk 0.9 m/s, her run 3 m/s), from which PokeSim reads the pace. null: no field archive.
+        public static SwshPack OpenField(SwshGame game, string id)
+        {
+            var data = game?.Read(MotionFolder + id + "_" + Short(id) + "_field01.gfpak");
+            return data == null ? null : SwshPack.Open(data, id, game.Oodle);
+        }
+
+        // A field clip -> Scarlet/Violet's part, null = left out (FieldClips' three).
+        public static string FieldPartOf(string clip) =>
+            clip == "fi0001_wait01_loop" ? "defaultwait01_loop" : clip == "fi0060_walk01_loop" ? "walk01_loop" : clip == "fi0070_run01_loop" ? "run01_loop" : null;
+
+        // "<short>_0<nnnn>_<part>" (the battle clips' "_1<nnnn>_", the face's "_8<nnnn>_").
+        public static string FieldClipName(string id, string clip)
+        {
+            string part = FieldPartOf(clip);
+            return part == null ? null : $"{Short(id)}_0{clip.Substring(2, 4)}_{part}";
+        }
+
         // Sword/Shield's battle clip -> Scarlet/Violet's part (TrainerMotions.Part: "battlewait01_loop"), null = left out.
         // The first of the set's variants only (ba000x / ba002x / ba009x; Hop's ba001x and ba0093 are his later outfit's).
         // The Dynamax throw (g_ballthrow01), the speeches and the sword / shield poses have no slot in PokeSim's battle.
@@ -203,11 +225,22 @@ namespace PokeModelExporter.Sword
             public float[] Values;
         }
 
-        // The person's battle set (null: none in the game).
+        // The person's battle set (null: none in the game), with its field stand, walk and run (OpenField).
         public static Set ExportSet(SwshGame game, string id)
         {
             var battle = OpenBattle(game, id);
-            return battle == null ? null : ExportSet(OpenModel(game, id), battle, id, ClipName);
+            if (battle == null) return null;
+            var field = OpenField(game, id);
+            return ExportSet(OpenModel(game, id), battle, id, ClipName, field == null ? null : (set, model, clips) => AddClips(field, id, model, set, clips, FieldClipName));
+        }
+
+        // (trainerpose round 2) More clips of an archive into a set being made (ExportSet's more: the field clips here, Let's Go's
+        // from its one archive), named by clipName; their channels are their bones' (PokeSim records them as it samples).
+        internal static void AddClips(SwshPack pack, string id, ModelData model, Set set, List<AnimationData> clips, Func<string, string, string> clipName)
+        {
+            if (pack == null) return;
+            foreach (var (clip, _) in ReadClips(pack, id, model, set.Notes, clipName))
+                if (!clips.Any(c => c.Name == clip.Name)) clips.Add(clip);
         }
 
         // (lgpe1) The set from the model's archive and the battle clips' (LgpePeople: one archive), the clips named by

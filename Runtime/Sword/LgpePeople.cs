@@ -96,7 +96,18 @@ namespace PokeModelExporter.Sword
         {
             var pack = Open(game, id);
             if (pack == null || !pack.Clips.ContainsKey("ba0001_wait01_loop")) return null;
-            return SwshPeople.ExportSet(pack, pack, id, ClipName, Blink);
+            // (trainerpose round 2) with the person's field stand, walk and run from its field list (FieldClipName)
+            return SwshPeople.ExportSet(pack, pack, id, ClipName, (set, model, clips) => { Blink(set, model, clips); SwshPeople.AddClips(pack, id, model, set, clips, FieldClipName); });
+        }
+
+        // (trainerpose round 2, PokeSim owner 2026-12-15: a player's chosen set's own walk) The field list's stand, walk and run
+        // (fi0001_wait01_loop, fi0010_walk01_loop, fi0012_run01_loop; in 51 of the 53 people their Origin carries the travel,
+        // Blaine's walk 1.3 m/s and run 5.6 m/s, while the Black Belt walks in place and Lance has no walk) under Scarlet/Violet's
+        // field names, "<short>_0<nnnn>_<part>"; null = left out. Not in the body's clips.
+        public static string FieldClipName(string id, string clip)
+        {
+            string part = clip == "fi0001_wait01_loop" ? "defaultwait01_loop" : clip == "fi0010_walk01_loop" ? "walk01_loop" : clip == "fi0012_run01_loop" ? "run01_loop" : null;
+            return part == null ? null : $"{Short(id)}_0{clip.Substring(2, 4)}_{part}";
         }
 
         // The quick blink and the plain face's eyes from the atlas (before the set is written: SwshPeople.ExportSet's hook).
