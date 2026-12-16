@@ -40,7 +40,7 @@ namespace PokeModelExporter.Masters
     public static class MastersPeople
     {
         // The output's version (PokeSim's MastersTrainerBodies / TrainerMotions stamps): bump when either export changes.
-        public const int Version = 7; // (7, faceblink: each texture unit's UV scale, UvScaleU / V: a face's light mask is one atlas cell. 6, toon2: the rim family's values. 5, mtr8: the materials' own back-face culling. 2, mtr3: the face material's FaceST extras; ExportSet. 3, mtr4: the springs, "mastersDynamics". 4, mtr6: PokeSim's own springs fitted to the clips, "mastersOwnSprings")
+        public const int Version = 8; // (8, face1: the face atlas's glance cells, 310_uv_11-14, with the way each moves the pupils, in the root extras "pokesimGaze".) (7, faceblink: each texture unit's UV scale, UvScaleU / V: a face's light mask is one atlas cell. 6, toon2: the rim family's values. 5, mtr8: the materials' own back-face culling. 2, mtr3: the face material's FaceST extras; ExportSet. 3, mtr4: the springs, "mastersDynamics". 4, mtr6: PokeSim's own springs fitted to the clips, "mastersOwnSprings")
 
         public sealed class Body
         {
@@ -66,7 +66,20 @@ namespace PokeModelExporter.Masters
             var materialsUsed = BuildMeshes(lmd, model, nodeIndex, body.Notes);
             var textures = new Dictionary<string, byte[]>(StringComparer.Ordinal);
             var mappings = new Dictionary<string, MaterialMapping>(StringComparer.Ordinal);
-            BuildMaterials(game, files, materialsUsed, model, textures, mappings, body.Notes);
+            var pixels = new Dictionary<string, (int w, int h, byte[] rgba)>(StringComparer.Ordinal);
+            BuildMaterials(game, files, materialsUsed, model, textures, mappings, body.Notes, pixels);
+            // (face1) the face atlas's glance cells, for PokeSim's gaze (painted eyes can't slide: they glance by cell)
+            try
+            {
+                string faceMaterial = FaceMaterialOf(files, materialsUsed);
+                var faceData = faceMaterial != null ? model.Materials.FirstOrDefault(m => m.Name == faceMaterial) : null;
+                if (faceData != null && faceData.Textures.TryGetValue("BaseColorMap", out var faceTexture) && faceTexture != null && pixels.TryGetValue(faceTexture, out var atlas))
+                {
+                    string gaze = GlanceJson(game, actor, atlas, body.Notes);
+                    if (gaze != null) (model.RootExtras ??= new Dictionary<string, string>())[GazeKey] = gaze;
+                }
+            }
+            catch (Exception e) { body.Notes.Add($"glances: not read ({e.Message})"); }
             KeepOneLayersTwoSided(lmd, model, mappings, FaceMaterialOf(files, materialsUsed), body.Notes);
 
             // (mtr4) the outfit's hair and cloth springs and their collision shapes (.deform: MastersDynamics), for the game's
@@ -111,6 +124,51 @@ namespace PokeModelExporter.Masters
 
         // The GLB root extras' member that carries the springs (MastersDynamics.ToJson; the game's MastersSprings).
         public const string DynamicsKey = "mastersDynamics";
+        // (face1) ...and the face's glance cells (GlanceJson; PokeSim's HumanoidFigure gaze).
+        public const string GazeKey = "pokesimGaze";
+
+        // (face1) The face clips that hold a glance: 310_uv_11-14 put the face on the atlas's last column on every actor read
+        // (Lyra, Cynthia, Kukui, Maximum: cells (3, 0) to (3, 3)); which way each looks differs per face (Lyra's 12 looks to the
+        // picture's left, Cynthia's to its right), so each is measured on the face's own picture: the pupils' move against the
+        // plain cell, the centre of the pixels that turned darker less the centre of those that turned lighter, in UV units
+        // (du to the picture's right, dv to its top, Unity's UV directions). A cell whose eyes barely move (Lyra's 11 is
+        // almost the plain face) is left out. {"glances":[{"clip","u","v","du","dv","moved"}]}: u / v the cell as the face
+        // material's _ST offset (as the set's "uv:" channels: -x, +y of the clip's uv0 translation).
+        static readonly int[] GlanceClips = { 11, 12, 13, 14 };
+
+        static string GlanceJson(MastersGame game, string actor, (int w, int h, byte[] rgba) atlas, List<string> notes)
+        {
+            const float Cell = 0.25f;
+            int w = atlas.w, h = atlas.h, cw = (int)(w * Cell), ch = (int)(h * Cell);
+            if (cw < 8 || ch < 8 || atlas.rgba == null || atlas.rgba.Length < w * h * 4) return null;
+            float Lum(int x, int y) { int i = (y * w + x) * 4; return (atlas.rgba[i] * 0.3f + atlas.rgba[i + 1] * 0.59f + atlas.rgba[i + 2] * 0.11f) / 255f; }
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            var found = new List<string>();
+            foreach (int n in GlanceClips)
+            {
+                var cells = FaceCells(game, game.FindAnimation(actor, $"310_uv_{n:00}"));
+                if (cells == null || cells.Values.Length == 0) continue;
+                var at = cells.Values[cells.Values.Length - 1]; // (the cell it holds: the clip blinks into it)
+                int col = (int)Math.Round(-at.X / Cell), row = (int)Math.Round(-at.Y / Cell);
+                if (col < 0 || row < 0 || col > 3 || row > 3 || col == 0 && row == 0) continue;
+                double toX = 0, toY = 0, fromX = 0, fromY = 0; int to = 0, from = 0;
+                for (int y = 0; y < ch; y++)
+                    for (int x = 0; x < cw; x++)
+                    {
+                        if (atlas.rgba[((row * ch + y) * w + col * cw + x) * 4 + 3] < 128 || atlas.rgba[(y * w + x) * 4 + 3] < 128) continue;
+                        float d = Lum(col * cw + x, row * ch + y) - Lum(x, y);
+                        if (d < -0.25f) { toX += x; toY += y; to++; }
+                        else if (d > 0.25f) { fromX += x; fromY += y; from++; }
+                    }
+                if (to < 8 || from < 8) { notes.Add($"glance 310_uv_{n:00}: cell ({col}, {row}) barely differs from the plain face"); continue; }
+                float du = (float)((toX / to - fromX / from) / w), dv = (float)(-(toY / to - fromY / from) / h); // (image rows run down; Unity's v up)
+                float moved = (float)Math.Sqrt(du * du + dv * dv);
+                if (moved < 0.004f) { notes.Add($"glance 310_uv_{n:00}: cell ({col}, {row}), the eyes barely move ({moved:0.0000})"); continue; }
+                found.Add($"{{\"clip\":\"310_uv_{n:00}\",\"u\":{(-at.X).ToString("0.###", inv)},\"v\":{at.Y.ToString("0.###", inv)},\"du\":{du.ToString("0.#####", inv)},\"dv\":{dv.ToString("0.#####", inv)},\"moved\":{(to + from)}}}");
+                notes.Add($"glance 310_uv_{n:00}: cell ({col}, {row}), the pupils move ({du:0.0000}, {dv:0.0000}) in UV");
+            }
+            return found.Count == 0 ? null : $"{{\"glances\":[{string.Join(",", found)}]}}";
+        }
 
         // ---- skeleton ----
 
@@ -334,7 +392,7 @@ namespace PokeModelExporter.Masters
         public const string LightMaskMap = "MastersLightMask", MatcapMap = "MastersMatcap", RimMaskMap = "MastersRimMask";
 
         static void BuildMaterials(MastersGame game, MastersGame.ModelFiles files, HashSet<string> used, ModelData model,
-            Dictionary<string, byte[]> textures, Dictionary<string, MaterialMapping> mappings, List<string> notes)
+            Dictionary<string, byte[]> textures, Dictionary<string, MaterialMapping> mappings, List<string> notes, Dictionary<string, (int w, int h, byte[] rgba)> pixels = null)
         {
             var decoded = new Dictionary<string, string>(StringComparer.Ordinal); // ktx path -> texture name (each decoded once)
             string Texture(string ktxPath)
@@ -347,7 +405,9 @@ namespace PokeModelExporter.Masters
                 try
                 {
                     var ktx = Ktx.Read(data);
-                    textures[name] = Png.Encode(ktx.DecodeRgba(), ktx.Width, ktx.Height);
+                    var rgba = ktx.DecodeRgba();
+                    textures[name] = Png.Encode(rgba, ktx.Width, ktx.Height);
+                    if (pixels != null) pixels[name] = (ktx.Width, ktx.Height, rgba);
                     notes.Add($"texture {name}: {ktx.FormatName}, {ktx.Width} x {ktx.Height}");
                 }
                 catch (Exception e) { notes.Add($"texture {name}: {e.Message}"); name = null; }

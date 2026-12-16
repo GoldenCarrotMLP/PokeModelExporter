@@ -55,7 +55,29 @@ namespace PokeModelExporter.Scarlet
         // "region:shape" (TrinityModelReader morphs). No clips: the game plays the person's motion set as Humanoid curves
         // (TrainerMotions), the clips' __blendShape weights travelling with them. Null when the model isn't there.
         // PersonVersion: bump when this output changes (PokeSim's cache stamps the converted bodies with it).
-        public const int PersonVersion = 2; // 2: colour-only materials keep their colour (the eyelashes)
+        public const int PersonVersion = 3; // 3 (face1): the person's look-at (<id>.tralk) in the root extras "pokesimGaze"; 2: colour-only materials keep their colour (the eyelashes)
+
+        // The GLB root extras' member with the person's look-at (face1; PokeSim's HumanoidFigure gaze reads it).
+        public const string GazeKey = "pokesimGaze";
+
+        // {"lookAt":{"bones":[{"name","yawLeft","yawRight","up","down"}...],"eyes":[{"bone","material",...}]}} from the
+        // person's .tralk, or null without one.
+        static string GazeJson(Func<string, byte[]> readArchive, string folder, string file)
+        {
+            string id = System.IO.Path.GetFileNameWithoutExtension(file);
+            string motion = folder.Replace("/model_", "/motion_");
+            byte[] tralk = null;
+            foreach (var candidate in new[] { motion + id + ".tralk", motion + id + "_base.tralk", folder + id + ".tralk", folder + id + "_base.tralk" })
+                if ((tralk = readArchive(candidate)) != null) break;
+            var look = SvAnimController.ReadLookAtFile(tralk);
+            if (look == null) return null;
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            string F(float v) => v.ToString("0.###", inv);
+            string Q(string v) => "\"" + (v ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+            var bones = string.Join(",", look.Bones.Select(b => $"{{\"name\":{Q(b.Name)},\"yawLeft\":{F(b.YawLeft)},\"yawRight\":{F(b.YawRight)},\"up\":{F(b.Up)},\"down\":{F(b.Down)}}}"));
+            var eyes = string.Join(",", look.Eyes.Select(e => $"{{\"bone\":{Q(e.Bone)},\"material\":{Q(e.Material)},\"yawLeft\":{F(e.YawLeft)},\"yawRight\":{F(e.YawRight)},\"up\":{F(e.Up)},\"down\":{F(e.Down)}}}"));
+            return $"{{\"lookAt\":{{\"fade\":{F(look.MaxAngle)},\"bones\":[{bones}],\"eyes\":[{eyes}]}}}}";
+        }
 
         public static byte[] ExportPerson(Func<string, byte[]> readArchive, string modelPath)
         {
@@ -69,6 +91,10 @@ namespace PokeModelExporter.Scarlet
                 catch (Exception) { }
             ScaleCompensation.Apply(model);
             var baked = SvMaterialBaker.Bake(model, read, engineMaps: true);
+            // (face1) its look-at: the person's own file beside its motion set (chara/motion_uq/<set>/<id>.tralk for a named
+            // character, chara/motion_tr/<set>/ for a class): the head chain's and the eyeballs' limits, for PokeSim's gaze
+            string gaze = GazeJson(readArchive, folder, file);
+            if (gaze != null) (model.RootExtras ??= new Dictionary<string, string>())[GazeKey] = gaze;
             // A material painted by a colour alone (the eyelashes: no maps, BaseColor 0.01) keeps it (else it drew white).
             return GlbWriter.Write(model, baked.Textures, m =>
             {

@@ -203,7 +203,12 @@ static class MastersCommands
                 {
                     Console.WriteLine($"clip {c.Name}: {c.Duration:0.###} s, {c.Fps:0.#} fps, kind {c.Kind}, {c.Tracks.Count} tracks");
                     foreach (var t in c.Tracks.Take(12))
+                    {
                         Console.WriteLine($"  {t.Target} kind {t.TargetKind} mask {t.Mask}: S {t.Scale?.Count ?? 0}, R {t.Rotation?.Count ?? 0}, T {t.Translation?.Count ?? 0} keys");
+                        // (face1) a face clip's cells: the uv0 offsets it steps through
+                        if (t.Target == "uv0" && t.Translation != null)
+                            Console.WriteLine("    cells " + string.Join(" ", Enumerable.Range(0, t.Translation.Count).Select(i => $"{t.Translation.Times[i]:0.##}:({t.Translation.Values[i * 3]:0.##}, {t.Translation.Values[i * 3 + 1]:0.##})")));
+                    }
                 }
                 foreach (var note in lmd.Notes) Console.WriteLine("note: " + note);
                 return 0;

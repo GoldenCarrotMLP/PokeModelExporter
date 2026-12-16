@@ -64,6 +64,16 @@ namespace PokeModelExporter.Scarlet
             return c;
         }
 
+        // (face1) A look-at file on its own (a person's <id>.tralk beside its motion set: the head chain and the eyeball
+        // bones with their limits), or null when it doesn't read.
+        public static LookAtInfo ReadLookAtFile(byte[] tralk)
+        {
+            if (tralk == null) return null;
+            var c = new SvAnimController();
+            try { c.ReadLookAt(tralk); } catch (Exception) { return null; }
+            return c.LookAt;
+        }
+
         // ---- tracs ----
 
         // A transition out of a state (PokeDocs tracs.fbs Transition: path 0, has_exit_time 1, exit_time 2, duration 3,

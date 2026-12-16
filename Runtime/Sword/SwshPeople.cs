@@ -30,7 +30,7 @@ namespace PokeModelExporter.Sword
     public static class SwshPeople
     {
         // The output's version (PokeSim's SwshTrainerBodies / TrainerMotions stamps): bump when either export changes.
-        public const int Version = 3; // (3, toon2: the toon values and maps, SwshMaterials.Toon. 2, padnon1: the eyes' rest cell also as KHR_texture_transform, for plain glTF importers)
+        public const int Version = 4; // (4, face1: the gaze extremes fa0001-0003 in the set as eye_leftup / eye_center / eye_rightdown.) (3, toon2: the toon values and maps, SwshMaterials.Toon. 2, padnon1: the eyes' rest cell also as KHR_texture_transform, for plain glTF importers)
 
         // The people's joint indices count every bone (SwshModelReader palette 2): numbered as the Pokemon's (the skinning
         // bones of type 1 only) the arms' twist helpers (L/RArmEX, ForeArmEX, HandEX: type 1 too, but the numbering slips
@@ -90,7 +90,14 @@ namespace PokeModelExporter.Sword
             if (!m.Success) return null;
             int n = int.Parse(m.Groups[2].Value);
             string part = m.Groups[3].Value;
-            if (m.Groups[1].Value == "fa") return n == 4 && part == "eye_close01" ? "eye_close01" : null; // (the blink)
+            if (m.Groups[1].Value == "fa")
+            {
+                if (n == 4 && part == "eye_close01") return "eye_close01"; // (the blink)
+                // (face1) the iris's gaze extremes and its centre (fa0001_eye_leftup, fa0002_eye_center, fa0003_eye_rightdown):
+                // PokeSim's gaze slides the iris between them
+                if (n >= 1 && n <= 3 && (part == "eye_leftup" || part == "eye_center" || part == "eye_rightdown")) return part;
+                return null;
+            }
             if (n >= 10 && n < 90 || n > 92) return n == 24 || n == 25 || n == 27 ? Map(part) : null;
             return Map(part);
             static string Map(string p)
@@ -261,6 +268,15 @@ namespace PokeModelExporter.Sword
             foreach (var (clip, data) in clips)
             {
                 result.Channels[clip.Name] = Sample(clip, data, faces, materials, meshes);
+                // (face1) a face clip with no bone track (the gaze extremes fa0001-0003 key only the irises' UVs) holds the
+                // root still, so the set keeps it (a glTF animation needs a channel; PokeSim reads its "uv:" channels)
+                if (clip.Tracks.Count == 0 && model.Nodes.Count > 0)
+                {
+                    var still = model.Nodes[0];
+                    int frames = Math.Max(2, clip.FrameCount);
+                    clip.FrameCount = frames;
+                    clip.Tracks.Add(new BoneTrackData { Bone = still.Name, Rotation = new Keys<Quaternion> { Times = new float[] { 0, frames - 1 }, Values = new[] { still.Rotation, still.Rotation } } });
+                }
                 model.Animations.Add(clip);
             }
             var added = new List<AnimationData>();
