@@ -31,6 +31,7 @@ namespace PokeModelExporter.Scarlet
         public sealed class Scene
         {
             public readonly List<string> Lines = new List<string>(), LinesFemale = new List<string>();
+            public readonly List<int> Pcs = new List<int>(); // where in the function each of Lines is shown (staging: which line a cut comes before)
             public string Where = "";  // for the log: chunk function and anchor
         }
 
@@ -223,6 +224,64 @@ namespace PokeModelExporter.Scarlet
                     }
                 }
             }
+
+            // The named calls with their constant arguments as the compiler loads them straight before the call: strings,
+            // numbers (LOADI / LOADF / LOADK, a negated one through UNM), booleans and tables of those (NEWTABLE + SETLIST:
+            // a position {x, y, z}); null where an argument isn't a constant. Enough to read an event's staging calls (an
+            // NPC's place, a camera cut); a simple forward scan, as Calls.
+            public IEnumerable<(int start, int pc, string name, List<object> args)> CallsWithArgs()
+            {
+                var reg = new Dictionary<int, object>();
+                var callee = new Dictionary<int, (int pc, string name)>();
+                for (int pc = 0; pc < F.Code.Length; pc++)
+                {
+                    uint i = F.Code[pc];
+                    int a = LuaChunk.A(i);
+                    switch (LuaChunk.OpOf(i))
+                    {
+                        case LuaChunk.Op.GETFIELD:
+                            reg.Remove(a);
+                            if (F.Constants.ElementAtOrDefault(LuaChunk.C(i)) is string field) callee[a] = (pc, field); else callee.Remove(a);
+                            break;
+                        case LuaChunk.Op.LOADK: reg[a] = F.Constants.ElementAtOrDefault(LuaChunk.Bx(i)) is long l ? (object)(double)l : F.Constants.ElementAtOrDefault(LuaChunk.Bx(i)); callee.Remove(a); break;
+                        case LuaChunk.Op.LOADI: case LuaChunk.Op.LOADF: reg[a] = (double)(LuaChunk.Bx(i) - 0xFFFF); callee.Remove(a); break;
+                        case LuaChunk.Op.LOADFALSE: reg[a] = false; callee.Remove(a); break;
+                        case LuaChunk.Op.LOADTRUE: reg[a] = true; callee.Remove(a); break;
+                        case LuaChunk.Op.LOADNIL: for (int r = a; r <= a + LuaChunk.B(i); r++) { reg.Remove(r); callee.Remove(r); } break;
+                        case LuaChunk.Op.NEWTABLE: reg[a] = new List<object>(); callee.Remove(a); break;
+                        case LuaChunk.Op.SETLIST:
+                        {
+                            var list = new List<object>();
+                            for (int r = a + 1; r <= a + LuaChunk.B(i); r++) list.Add(reg.TryGetValue(r, out var v) ? v : null);
+                            reg[a] = list;
+                            break;
+                        }
+                        case LuaChunk.Op.UNM: reg[a] = reg.TryGetValue(LuaChunk.B(i), out var n) && n is double d ? -d : null; callee.Remove(a); break;
+                        case LuaChunk.Op.MOVE: if (reg.TryGetValue(LuaChunk.B(i), out var m)) reg[a] = m; else reg.Remove(a); callee.Remove(a); break;
+                        case LuaChunk.Op.CALL: case LuaChunk.Op.TAILCALL:
+                        {
+                            int count = LuaChunk.B(i) == 0 ? 12 : LuaChunk.B(i) - 1;
+                            if (callee.TryGetValue(a, out var c))
+                            {
+                                var args = new List<object>();
+                                for (int r = a + 1; r <= a + count; r++) args.Add(reg.TryGetValue(r, out var v) ? v : null);
+                                yield return (c.pc, pc, c.name, args);
+                            }
+                            foreach (int r in reg.Keys.Where(r => r >= a).ToList()) reg.Remove(r);
+                            foreach (int r in callee.Keys.Where(r => r >= a).ToList()) callee.Remove(r);
+                            break;
+                        }
+                        case LuaChunk.Op.JMP: case LuaChunk.Op.EQ: case LuaChunk.Op.LT: case LuaChunk.Op.LE: case LuaChunk.Op.EQK:
+                        case LuaChunk.Op.EQI: case LuaChunk.Op.LTI: case LuaChunk.Op.LEI: case LuaChunk.Op.GTI: case LuaChunk.Op.GEI:
+                        case LuaChunk.Op.TEST: case LuaChunk.Op.SETFIELD: case LuaChunk.Op.SETTABLE: case LuaChunk.Op.SETI:
+                        case LuaChunk.Op.SETTABUP: case LuaChunk.Op.SETUPVAL: case LuaChunk.Op.RETURN: case LuaChunk.Op.RETURN0:
+                        case LuaChunk.Op.RETURN1: case LuaChunk.Op.EXTRAARG: case LuaChunk.Op.MMBIN: case LuaChunk.Op.MMBINI:
+                        case LuaChunk.Op.MMBINK: case LuaChunk.Op.CLOSE: case LuaChunk.Op.TBC:
+                            break;
+                        default: reg.Remove(a); callee.Remove(a); break;
+                    }
+                }
+            }
         }
 
         // ---- the scene before one anchor ----
@@ -241,18 +300,21 @@ namespace PokeModelExporter.Scarlet
         // The boss's lines said before `anchor` on every way through the function. isLine: a message label of the event's
         // (null: not one) with its text and speaker; me: the boss's names (a female player's rival included). sameFile: keep
         // only the lines of the message file most of the boss's lines are in (Scarlet/Violet's events borrow common lines).
-        public static Scene Before(Flow flow, int anchor, Func<string, Text> isLine, ICollection<string> me, bool sameFile)
+        // skip: labels the reader leaves out (lines under the boss's speaker code that aren't theirs to the player: Skip
+        // tables of the readers, ids only). A line showing a button or icon ([VAR BD0A(..)]: a control prompt, Z-A's
+        // tutorials) is never a battle line.
+        public static Scene Before(Flow flow, int anchor, Func<string, Text> isLine, ICollection<string> me, bool sameFile, ICollection<string> skip = null)
         {
             // (Z-A's scripts may name a line without its gender: msg_Ev_m02_0030_talk_01 shows _m or _f by the player)
             var sites = new List<(int pc, string label, Text text, string female)>();
             for (int pc = 0; pc < anchor; pc++)
                 foreach (var s in flow.Strings(pc))
                 {
-                    if (s.IndexOf("select", StringComparison.Ordinal) >= 0) continue;
+                    if (s.IndexOf("select", StringComparison.Ordinal) >= 0 || skip != null && skip.Contains(s)) continue;
                     var t = isLine(s);
                     string female = null;
                     if (t == null && (t = isLine(s + "_m")) != null) female = isLine(s + "_f")?.Line;
-                    if (t != null) sites.Add((pc, s, t, female));
+                    if (t != null && t.Line.IndexOf("[VAR BD0A(", StringComparison.Ordinal) < 0) sites.Add((pc, s, t, female));
                 }
             var byLabel = new Dictionary<string, int>(StringComparer.Ordinal);
             foreach (var s in sites) if (!byLabel.ContainsKey(s.label)) byLabel[s.label] = s.pc;
@@ -279,23 +341,27 @@ namespace PokeModelExporter.Scarlet
                 said = said.Where(s => s.text.File == file).ToList();
             }
             var scene = new Scene();
-            var pending = new List<(Text text, string female)>();
-            bool gendered = false;
+            var pending = new List<(Text text, string female, int pc)>();
+            bool gendered = false, spoke = false;
             foreach (var s in said)
             {
-                if (s.text.Speaker == "???") { pending.Add((s.text, s.female)); continue; }
+                // ("???" is the boss only before they've spoken as themselves: after that it's someone else unnamed,
+                // Carmine's classmate)
+                if (s.text.Speaker == "???") { if (!spoke) pending.Add((s.text, s.female, s.pc)); continue; }
                 if (Mine(s.text))
                 {
-                    foreach (var p in pending.Append((s.text, s.female)))
+                    foreach (var p in pending.Append((s.text, s.female, s.pc)))
                     {
                         scene.Lines.Add(p.text.Line);
+                        scene.Pcs.Add(p.pc);
                         scene.LinesFemale.Add(p.female ?? p.text.Line);
                         gendered |= p.female != null && p.female != p.text.Line;
                     }
+                    spoke = true;
                 }
                 if (s.text.Speaker != null) pending.Clear();
             }
-            if (scene.Lines.Count > MaxLines) { scene.Lines.RemoveRange(0, scene.Lines.Count - MaxLines); scene.LinesFemale.RemoveRange(0, scene.LinesFemale.Count - MaxLines); }
+            if (scene.Lines.Count > MaxLines) { scene.Lines.RemoveRange(0, scene.Lines.Count - MaxLines); scene.LinesFemale.RemoveRange(0, scene.LinesFemale.Count - MaxLines); scene.Pcs.RemoveRange(0, scene.Pcs.Count - MaxLines); }
             if (!gendered) scene.LinesFemale.Clear();
             return scene;
         }

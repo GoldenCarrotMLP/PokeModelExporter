@@ -381,6 +381,8 @@ public static class GameDataCommands
                 // ee326_c03_cam: the four trainers in a row, then on to the boss).
                 .Concat(new[] { "c01_light", "c01_light2", "c02_light", "c03_glass", "c03_flash", "c08_concentrated" }.Select(n => $"effect/battle_ee/ee326/ee326_{n}.ptcl")).ToArray();
             var CatchSuccessExtras = new[] { "effect/battle_ee/ee105/ee105_01_sucsess_ground_top.ptcl", "effect/battle_ee/ee105/ee105_01_sucsess_ground_under.ptcl", "effect/battle_ee/ee105/ee105_sucsess_warp.ptcl" };
+            // (Legends Z-A: the talk scenes' "concentration lines" particle, shown on the camera before the Furfrou League's battles)
+            var ZaTalkEffects = new[] { "ik_effect/data/battle/etc/kaiwa/ef_concentration_line01.ptcl" };
             // A Terastallized Pokemon's resident crown set per Tera type (effect/battle_ej/ej_NN/ej_crownNN.ptcl, 00-17 and 99
             // Stellar; the game's code puts it on the Pokemon's head for as long as it's Terastallized), into tera.json by its own
             // name. PokeSim plays only its glints (kira_body, dust_cross, dust_cross_2), not the crown (owner 2026-10-17 / 2026-11-04);
@@ -449,6 +451,8 @@ public static class GameDataCommands
                 // game's code attaches them; one effect per particle file: bousou_battle (the aura it wears in battle:
                 // sparks with trails and ribbons rising from a ring, a big glow), bousou_aura_heatup01 (enraged: faster,
                 // redder), bousou (the pillar of light marking where one waits).
+                // (2026-12-16, the Furfrou League's staging: the "concentration lines" their events show on the camera before the
+                // battle, battle/etc/kaiwa/ef_concentration_line01, also into rogue.json by its own name: ZaTalkEffects)
                 byMove[Rogue] = new[] { "bousou_battle", "bousou_aura_heatup01", "bousou" }
                     .Select(n => $"world/ik_obj_template/effect/field/m_bousou/{n}_/{n}_0.trsot").ToList();
             }
@@ -547,7 +551,7 @@ public static class GameDataCommands
                 string json = SvMoveFx.Export(kv.Key, timelines, scenes, archive.Read, out int count,
                     (path, name, cx, cy) => { if (!textureSources.ContainsKey(name)) textureSources[name] = (path, cx, cy); },
                     (path, name, prim) => { if (!primitiveShapes.ContainsKey(name)) { var shape = FxPrimitiveShape.Analyze(prim); shape.Source = path; primitiveShapes[name] = shape; } },
-                    kv.Key == Evolution ? EvolutionFolder + "/sd9110_evolution" : folder, extraScenes, cameras, kv.Key == Picnic ? icons : kv.Key == BallThrow - 4 ? CatchSuccessExtras : kv.Key == Raid ? RaidDen : kv.Key == Tera ? TeraCrowns : null,
+                    kv.Key == Evolution ? EvolutionFolder + "/sd9110_evolution" : folder, extraScenes, cameras, kv.Key == Picnic ? icons : kv.Key == Rogue ? ZaTalkEffects : kv.Key == BallThrow - 4 ? CatchSuccessExtras : kv.Key == Raid ? RaidDen : kv.Key == Tera ? TeraCrowns : null,
                     kv.Key == Evolution ? new Dictionary<string, string> { ["TARGET_1"] = "ATK", ["TARGET_2"] = "DEF" }
                         : kv.Key == Raid ? new Dictionary<string, string> { ["BG_OBJ_1"] = "ATK" } : null,
                     kv.Key == Evolution ? name => name.StartsWith("eff.", StringComparison.Ordinal) && archive.Read($"{EvolutionFolder}/sd9110_{name.Substring(4)}.ptcl") != null

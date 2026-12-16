@@ -456,6 +456,10 @@ namespace PokeModelExporter.Scarlet
         // event); a function that plays the battle's end sound (EV_CMN_VS_END) before its first line and has no "VS ready" is
         // the event after a battle and is skipped. The in-battle lines (_btl) aren't the talk before it. A tag battle's
         // event serves both partners, each their own lines. -> lines.startScene / startSceneFemale (Team MZ's _m / _f).
+        // Lines the scenes leave out (2026-12-16 review), by label: Taunie's Mega Evolution tutorial before her second battle
+        // (its next line names a button and goes by the icon rule).
+        static readonly HashSet<string> SkipLines = new HashSet<string>(StringComparer.Ordinal) { "msg_Ev_m04_0030_talk_01" };
+
         int Scenes(List<Dictionary<string, object>> trainers, IList<string> namelist)
         {
             var data = _read(string.Format(EventScenes.SvChunk, "event_ik"));
@@ -474,7 +478,8 @@ namespace PokeModelExporter.Scarlet
                     (byEvent.TryGetValue(ev, out var l) ? l : byEvent[ev] = new List<EventScenes.Flow>()).Add(f);
             static bool IsReturn(uint i) => LuaChunk.OpOf(i) == LuaChunk.Op.RETURN || LuaChunk.OpOf(i) == LuaChunk.Op.RETURN0 || LuaChunk.OpOf(i) == LuaChunk.Op.RETURN1;
 
-            int found = 0;
+            int found = 0, staged = 0;
+            var encounters = Encounters();
             foreach (var tr in trainers)
             {
                 string id = (string)tr["id"], name = (string)tr["name"];
@@ -486,6 +491,8 @@ namespace PokeModelExporter.Scarlet
                     label.StartsWith(prefix, StringComparison.Ordinal) && label.IndexOf("_btl", prefix.Length - 1, StringComparison.Ordinal) < 0 && text.TryGetValue(label, out var t) ? t : null;
                 var me = new HashSet<string>(StringComparer.Ordinal) { name };
                 EventScenes.Scene best = null;
+                EventScenes.Flow bestFlow = null;
+                int bestAnchor = -1;
                 foreach (var f in byEvent[ev])
                 {
                     int ready = -1, end = -1, first = -1;
@@ -499,15 +506,103 @@ namespace PokeModelExporter.Scarlet
                     if (ready < 0 && end >= 0 && end < first) continue;
                     int anchor = ready >= 0 ? ready : Array.FindLastIndex(f.F.Code, IsReturn);
                     if (anchor < 0 || !f.Reachable(anchor)) continue;
-                    var scene = EventScenes.Before(f, anchor, Line, me, false);
-                    if (best == null || scene.Lines.Count > best.Lines.Count) { best = scene; best.Where = $"{ev}, function at line {f.F.LineDefined}, anchor {anchor}"; }
+                    var scene = EventScenes.Before(f, anchor, Line, me, false, SkipLines);
+                    if (best == null || scene.Lines.Count > best.Lines.Count) { best = scene; best.Where = $"{ev}, function at line {f.F.LineDefined}, anchor {anchor}"; bestFlow = f; bestAnchor = anchor; }
                 }
                 if (best == null || best.Lines.Count == 0) continue;
                 EventScenes.Put((Dictionary<string, object>)tr["lines"], best);
                 found++;
+                if (Staging(bestFlow, bestAnchor, best, prefix, encounters) is Dictionary<string, object> staging) { tr["staging"] = staging; staged++; }
             }
-            Log.Add($"event scenes: {found} trainers with their pre-battle talk ({functions.Count} script functions, {events.Count} events with talk)");
+            Log.Add($"event scenes: {found} trainers with their pre-battle talk ({functions.Count} script functions, {events.Count} events with talk), {staged} with their event's staging");
             return found;
+        }
+
+        // The event's engine calls a staging reads (the hashed names Haxe gave them; ids only, seen in the Furfrou League's
+        // events: Docs/battle-talk-plan.md "The Furfrou League's staging"): an NPC placed (name, x, y, z, yaw in degrees), a
+        // camera cut (seconds to move there, {x, y, z}, {pitch, yaw, roll} in degrees, field of view), a talk line (_, label,
+        // file, the NPC who says it), one NPC looking at another, an effect loaded (path, its name) and shown (name).
+        const string CallWarp = "S96D48505638D0B7B", CallCamera = "S193CA4819E97D746", CallTalk = "S55C1C1048729E0BB",
+            CallLookAt = "S40EF2C952E68310B", CallEffectLoad = "S217848E44DF635AC", CallEffectShow = "SDF260BA2433E91E7";
+
+        // The NPC Pokemon the field places (world/ik_data/field: the spawner's id -> its encounter, the encounter -> species
+        // and form): what stands beside a boss in their event.
+        Dictionary<string, (long dev, long form)> Encounters()
+        {
+            var result = new Dictionary<string, (long, long)>(StringComparer.Ordinal);
+            var byEncounter = new Dictionary<string, (long, long)>(StringComparer.Ordinal);
+            // (both tables: values -> root -> the rows)
+            static IEnumerable<object> Rows(object table) => Values(table).SelectMany(v => v is Dictionary<string, object> d && d.TryGetValue("root", out var l) && l is List<object> rows ? rows : new List<object> { v });
+            foreach (var row in Rows(DecodeTable(PokemonDataPath)))
+                if (row is Dictionary<string, object> d && Str(d, "id") is string id) byEncounter[id] = (Num(d, "devNo"), Num(d, "formNo"));
+            foreach (var row in Rows(DecodeTable(NpcSpawnerPath)))
+                if (row is Dictionary<string, object> d && Str(d, "id") is string id && Str(d, "encountId") is string enc && byEncounter.TryGetValue(enc, out var mon))
+                    result[id] = mon;
+            return result;
+        }
+        public const string PokemonDataPath = "world/ik_data/field/pokemon/pokemon_data/pokemon_data/pokemon_data_array.bin";
+        public const string NpcSpawnerPath = "world/ik_data/field/npc_spawner/placement_npc_spawner_data/placement_npc_spawner_data/placement_npc_spawner_data_array.bin";
+        object DecodeTable(string path)
+        {
+            var data = _read(path);
+            var bfbs = _read(path.Substring(0, path.Length - 4) + ".bfbs");
+            return data == null || bfbs == null ? null : new BfbsSchema(bfbs).Decode(data);
+        }
+
+        // A boss's pre-battle staging from their event (owner 2026-12-16, "Make it faithful": the Furfrou League), when the
+        // event places a Pokemon of theirs beside them looking at the player: where it stands and the camera's cuts, all in
+        // the boss's frame (the boss's first place in the event at the origin, facing +z; the game's own axes, right-handed:
+        // PokeSim mirrors x), and from which scene line on the "concentration lines" effect shows. Null: no such staging.
+        //   { pokemon: { national, form, x, z, yaw }, cuts: [ { line (the scene line it comes before), time (seconds to move
+        //     there; 0 = a cut), x, y, z, pitch, yaw, roll, fov } ], lines: <scene line, or -1>, effect: "<particle stem>" }
+        static Dictionary<string, object> Staging(EventScenes.Flow f, int anchor, EventScenes.Scene scene, string prefix, Dictionary<string, (long dev, long form)> encounters)
+        {
+            if (f == null) return null;
+            // (only what every way to the battle passes: a branch the player can take instead, declining, isn't the staging)
+            var calls = f.CallsWithArgs().Where(c => c.pc < anchor && f.Dominates(c.start, anchor)).ToList();
+            static double? D(object o) => o is double d ? d : (double?)null;
+            static string S(object o) => o as string;
+            // The boss's NPC: who says the scene's lines.
+            string boss = calls.Where(c => c.name == CallTalk && c.args.Count >= 4 && S(c.args[1])?.StartsWith(prefix, StringComparison.Ordinal) == true && S(c.args[3]) != null)
+                .GroupBy(c => S(c.args[3])).OrderByDescending(g => g.Count()).Select(g => g.Key).FirstOrDefault();
+            if (boss == null) return null;
+            var warps = calls.Where(c => c.name == CallWarp && c.args.Count >= 5 && S(c.args[0]) != null && D(c.args[1]) != null && D(c.args[3]) != null).ToList();
+            var bossAt = warps.FirstOrDefault(w => S(w.args[0]) == boss);
+            if (bossAt.name == null) return null;
+            double bx = D(bossAt.args[1]).Value, by = D(bossAt.args[2]) ?? 0, bz = D(bossAt.args[3]).Value, byaw = D(bossAt.args[4]) ?? 0;
+            double r = byaw * Math.PI / 180, fx = Math.Sin(r), fz = Math.Cos(r), sx = Math.Cos(r), sz = -Math.Sin(r);
+            (double x, double z) Rel(double x, double z) { double dx = x - bx, dz = z - bz; return (dx * sx + dz * sz, dx * fx + dz * fz); }
+            static double Wrap(double a) { a %= 360; return a > 180 ? a - 360 : a < -180 ? a + 360 : a; }
+            // Their Pokemon: an NPC Pokemon placed within 1.5 m of them that looks at the player (its last place before the battle).
+            var looking = new HashSet<string>(calls.Where(c => c.name == CallLookAt && c.args.Count >= 2 && S(c.args[1]) == "Player").Select(c => S(c.args[0])).Where(n => n != null), StringComparer.Ordinal);
+            var mon = warps.Where(w => S(w.args[0]).StartsWith("npc_pokemon", StringComparison.Ordinal) && looking.Contains(S(w.args[0]))).LastOrDefault();
+            if (mon.name == null || !encounters.TryGetValue(S(mon.args[0]), out var kind)) return null;
+            var (mx, mz) = Rel(D(mon.args[1]).Value, D(mon.args[3]).Value);
+            if (mx * mx + mz * mz > 1.5 * 1.5) return null;
+            int LineOf(int pc) => scene.Pcs.Count(p => p < pc);
+            var cuts = new List<object>();
+            foreach (var c in calls.Where(c => c.name == CallCamera && c.args.Count >= 4 && c.args[1] is List<object> pos && pos.Count == 3 && c.args[2] is List<object> rot && rot.Count == 3))
+            {
+                var pos = (List<object>)c.args[1];
+                var rot = (List<object>)c.args[2];
+                var (cx, cz) = Rel(D(pos[0]) ?? 0, D(pos[2]) ?? 0);
+                cuts.Add(new Dictionary<string, object>
+                {
+                    ["line"] = (long)LineOf(c.pc), ["time"] = D(c.args[0]) ?? 0, ["x"] = Math.Round(cx, 3), ["y"] = Math.Round((D(pos[1]) ?? 0) - by, 3), ["z"] = Math.Round(cz, 3),
+                    ["pitch"] = D(rot[0]) ?? 0, ["yaw"] = Math.Round(Wrap((D(rot[1]) ?? 0) - byaw), 3), ["roll"] = D(rot[2]) ?? 0, ["fov"] = D(c.args[3]) ?? 40,
+                });
+            }
+            // The "concentration lines" (the event loads the particle under a name, then shows that name).
+            var loaded = calls.Where(c => c.name == CallEffectLoad && c.args.Count >= 2 && S(c.args[0])?.IndexOf("concentration", StringComparison.Ordinal) >= 0 && S(c.args[1]) != null)
+                .ToDictionary(c => S(c.args[1]), c => S(c.args[0]));
+            var shown = calls.FirstOrDefault(c => c.name == CallEffectShow && c.args.Count >= 1 && S(c.args[0]) != null && loaded.ContainsKey(S(c.args[0])));
+            return new Dictionary<string, object>
+            {
+                ["pokemon"] = new Dictionary<string, object> { ["dev"] = kind.dev, ["form"] = kind.form, ["x"] = Math.Round(mx, 3), ["z"] = Math.Round(mz, 3), ["yaw"] = Math.Round(Wrap((D(mon.args[4]) ?? 0) - byaw), 3) },
+                ["cuts"] = cuts,
+                ["lines"] = shown.name != null ? (long)LineOf(shown.pc) : -1L,
+                ["effect"] = shown.name != null ? System.IO.Path.GetFileNameWithoutExtension(loaded[S(shown.args[0])]) : "",
+            };
         }
 
         static List<object> Stats(Dictionary<string, object> d)

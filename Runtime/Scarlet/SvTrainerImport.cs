@@ -284,6 +284,15 @@ namespace PokeModelExporter.Scarlet
             ["dan_kakutou_boss_02"] = "dan_berforebtl_07_kakutouboss",
         };
 
+        // Lines under the boss's own speaker code that aren't theirs to the player (2026-12-16 review), by label: Carmine's
+        // words with her classmate (Amarys as "???") before she greets the player, someone else saying Penny's name, someone
+        // else calling Clavell.
+        static readonly HashSet<string> SkipLines = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "sdc02_0088_sister_01", "sdc02_0088_sister_05", "sdc02_0088_steelbb_01", "sdc02_0088_steelbb_02", "sdc02_0088_steelbb_03",
+            "sdc02_0088_steelbb_04", "team_0130_cassiopeia_16", "team_0115_nelke_08",
+        };
+
         void Scenes(List<object> trainers)
         {
             var chunks = new List<LuaChunk>();
@@ -342,7 +351,7 @@ namespace PokeModelExporter.Scarlet
                     {
                         int end = Array.FindLastIndex(f.F.Code, i => LuaChunk.OpOf(i) == LuaChunk.Op.RETURN || LuaChunk.OpOf(i) == LuaChunk.Op.RETURN0 || LuaChunk.OpOf(i) == LuaChunk.Op.RETURN1);
                         if (end < 0) continue;
-                        var scene = EventScenes.Before(f, end, l => l.StartsWith(ev + "_", StringComparison.Ordinal) ? Line(l) : null, me, false);
+                        var scene = EventScenes.Before(f, end, l => l.StartsWith(ev + "_", StringComparison.Ordinal) ? Line(l) : null, me, false, SkipLines);
                         if (best == null || scene.Lines.Count > best.Lines.Count) { best = scene; best.Where = $"{ev} (known)"; }
                     }
                     // (no function names the lines whole, the script building the label from the crew's name: the file's
@@ -373,7 +382,7 @@ namespace PokeModelExporter.Scarlet
                             anchor = after.Count > 0 ? after[0].start : Enumerable.Range(0, f.F.Code.Length).First(pc => keys.Any(k => f.Uses(pc, k)));
                         }
                         if (!f.Reachable(anchor)) continue;
-                        var scene = EventScenes.Before(f, anchor, Line, me, true);
+                        var scene = EventScenes.Before(f, anchor, Line, me, true, SkipLines);
                         if (best == null || scene.Lines.Count > best.Lines.Count) { best = scene; best.Where = $"function at line {f.F.LineDefined}, anchor {anchor}"; }
                     }
                 }
