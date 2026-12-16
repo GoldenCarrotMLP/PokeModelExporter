@@ -391,6 +391,12 @@ namespace PokeModelExporter.Scarlet
             // 0 squared (its UVs pushed by texture 2.r squared x csdp60) where sat(csdp52 x (1 - V.N)^csdp48) is high, the edge colour x
             // weight where it is low, + the edge colour x csdp56 where floor((texture 1.a + 1) x (1 - V.N) x alpha 1) >= 1 (CSDP bytes)
             ["58355b32b364be38d65aac3c304ef410"] = "edgecore",
+            // (2026-12-15, the owner: "Sludge bomb particles looks white") shader set 2: effect/battle_ew/ew0188 bullet core / out and
+            // hit bubles (also ew0858_water out / core / tubu_s and ew0903_bullet(_r) core / out): d = N.V (view block 256), w =
+            // (0.5866 d)^csdp56; the body colour 0 x (texture 0 + 1) / 2 + the edge colour (csdp 64..72) x sat(csdp60 x w), towards
+            // colour 1 by sat(csdp52 x (1 - d)^csdp48) x w; alpha = step(alpha 0 + texture 1.r > 1) x alpha 1. Drawn by the
+            // combiner's set-2 "Lit" before, whose texture 0 x (... + csdp60) x csdp56 term (x 50 here) washed the balls white.
+            ["64ebd3e069c3ae342ca816446f4320fe"] = "orb",
         };
 
         static string Program(string fp)
