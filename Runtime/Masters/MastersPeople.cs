@@ -27,8 +27,9 @@ namespace PokeModelExporter.Masters
     //     the light mask (u_texture1, "_ao"), the matcap (u_texture2, "_rf") and a rim mask (u_texture3) as extra maps for
     //     that shader; the program family (toon, unlit, blended) as the material's shader name; the shadow tint
     //     (u_constantColor0) and the overall tint (u_constantColor5) as colours, the outline's weight and id and the bloom as
-    //     floats, read from the .material's value records. One-sided where the game culls back faces (mtr8: every material's
-    //     render state says so; a lining is its own surface facing inward, Lance's G_cloak_ura).
+    //     floats, read from the .material's value records; each texture unit's UV scale where one isn't 1 (UvScaleU / V:
+    //     a face's light and rim masks are 4 x 4, one atlas cell; faceblink). One-sided where the game culls back faces (mtr8:
+    //     every material's render state says so; a lining is its own surface facing inward, Lance's G_cloak_ura).
     //   - Motions: a clip's tracks are local scale / rotation / translation on normalised times (0 to 1 of the duration);
     //     written at the clip's frame rate (frames = time x duration x fps). The camera clips are not written.
     //   - The face (mtr3): the .figure's face material shows one cell of a 4 x 4 atlas; the mesh's UVs cover the first, the
@@ -39,7 +40,7 @@ namespace PokeModelExporter.Masters
     public static class MastersPeople
     {
         // The output's version (PokeSim's MastersTrainerBodies / TrainerMotions stamps): bump when either export changes.
-        public const int Version = 6; // (6, toon2: the rim family's values. 5, mtr8: the materials' own back-face culling. 2, mtr3: the face material's FaceST extras; ExportSet. 3, mtr4: the springs, "mastersDynamics". 4, mtr6: PokeSim's own springs fitted to the clips, "mastersOwnSprings")
+        public const int Version = 7; // (7, faceblink: each texture unit's UV scale, UvScaleU / V: a face's light mask is one atlas cell. 6, toon2: the rim family's values. 5, mtr8: the materials' own back-face culling. 2, mtr3: the face material's FaceST extras; ExportSet. 3, mtr4: the springs, "mastersDynamics". 4, mtr6: PokeSim's own springs fitted to the clips, "mastersOwnSprings")
 
         public sealed class Body
         {
@@ -433,6 +434,12 @@ namespace PokeModelExporter.Masters
         // file's list of uniform names, plus 2): a vec4 "... 03 03 NN 05 08 08 28 00 00 | count 4 | 4 floats" and a float
         // "0e 03 00 NN 08 08 08 2a | count 1 | float". Kept by the names PokeSim's shader will use: ShadowTint
         // (u_constantColor0), Tint (u_constantColor5), Add (u_constantColorAdd), EdgeWeight, EdgeId, BloomIntensity.
+        // (faceblink 2026-12-15) UvScaleU / UvScaleV: u_scaleU / u_scaleV, one scale per texture unit (the colour, the light mask,
+        // the matcap, the rim mask), which the vertex program puts in each unit's own UV transform (u_uvTransform[2k], [2k + 1]:
+        // the face program samples u_texture1 at v_uv0.zw); written only where one isn't 1. Every face's light mask is 4 x 4
+        // (1,002 of the owner's 1,010 face materials; its rim mask too, 184): face_ao is one atlas cell's light, the whole face,
+        // and the face clips' "uv0" track moves the colour's cell alone. u_scaleV's record is laid out "03 03 NN 07 08 08 28 | count
+        // | floats" (read for these two names only).
         static Dictionary<string, float[]> MaterialValues(byte[] sff, List<string> notes, string material)
         {
             var result = new Dictionary<string, float[]>(StringComparer.Ordinal);
@@ -447,6 +454,7 @@ namespace PokeModelExporter.Masters
                 // its fragment program: x mix(RimShadowColor, RimColor, N.L)^2 x 32 x RimColor.w x the rim mask)
                 ["u_vsRimParam"] = "RimParam", ["u_rimPowerAddVal"] = "RimPowerAdd", ["u_rimScaleAddVal"] = "RimScaleAdd",
                 ["u_rimColorAddVal"] = "RimColor", ["u_rimShadowColorAddVal"] = "RimShadowColor",
+                ["u_scaleU"] = "UvScaleU", ["u_scaleV"] = "UvScaleV", // (faceblink) per texture unit
             };
             string Name(int nn) => nn - 2 >= 0 && nn - 2 < names.Count && keep.TryGetValue(names[nn - 2], out var k) ? k : null;
             for (int i = 0; i + 12 + 16 <= sff.Length; i++)
@@ -471,12 +479,25 @@ namespace PokeModelExporter.Masters
                     result[loose] = v;
                     continue;
                 }
+                // (faceblink) the UV scales' other layout: 03 03 NN 07 08 08 28 | count | floats (u_scaleV)
+                if (sff[i + 3] == 0x03 && sff[i + 4] == 0x03 && sff[i + 6] == 0x07 && sff[i + 7] == 0x08 && sff[i + 8] == 0x08 && sff[i + 9] == 0x28
+                    && Name(sff[i + 5]) is string scale && scale.StartsWith("UvScale", StringComparison.Ordinal) && !result.ContainsKey(scale)
+                    && BitConverter.ToInt32(sff, i + 10) is int units && units >= 1 && units <= 4 && i + 14 + 4 * units <= sff.Length)
+                {
+                    var v = new float[units];
+                    for (int k = 0; k < units; k++) v[k] = BitConverter.ToSingle(sff, i + 14 + 4 * k);
+                    result[scale] = v;
+                    continue;
+                }
                 // float: 0e 03 00 NN 08 08 08 2a | 01 00 00 00 | float
                 if (sff[i] == 0x0e && sff[i + 1] == 0x03 && sff[i + 2] == 0x00 && sff[i + 4] == 0x08 && sff[i + 5] == 0x08 && sff[i + 6] == 0x08
                     && sff[i + 7] == 0x2a && BitConverter.ToInt32(sff, i + 8) == 1 && Name(sff[i + 3]) is string one)
                     result[one] = new[] { BitConverter.ToSingle(sff, i + 12) };
             }
             if (!result.ContainsKey("ShadowTint")) notes.Add($"material {material}: no shadow tint read");
+            // (faceblink) the UV scales only where one isn't 1 (the shader's default)
+            foreach (var key in new[] { "UvScaleU", "UvScaleV" })
+                if (result.TryGetValue(key, out var scales) && scales.All(s => Math.Abs(s - 1) < 1e-6f)) result.Remove(key);
             return result;
         }
 

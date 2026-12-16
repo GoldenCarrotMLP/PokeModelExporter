@@ -30,7 +30,10 @@ namespace PokeModelExporter.Sword
         // material whose colour map is the game's "dummy_col" placeholder takes its colour from its layer (SwshMaterials.Bake layerOnBlank:
         // G-Max Sandaconda's sand coil, BodyB / BodyCVco, was baked plain white).
         // 2 (toon2): the materials' toon values and maps for PokeSim/Toon (SwshMaterials.Toon).
-        public const int Version = 2;
+        // 3 (faceblink, 2026-12-15): an eye atlas drawn over its iris layer (SwitchPriority) gets the iris baked under its
+        // see-through cells (SwshMaterials.Bake irisUnder): Kingler's open eye is such a hole, and it showed the skin-coloured
+        // texels hidden under it, so its eyes looked shut at rest and "opened" on every blink (owner 2026-12-15).
+        public const int Version = 3;
 
         public sealed class Result
         {
@@ -174,7 +177,8 @@ namespace PokeModelExporter.Sword
             var grids = new Dictionary<string, (int, int)>();
             foreach (var a in atlases) foreach (var name in a.Materials) grids[name] = (a.Columns, a.Rows);
             var baked = SwshMaterials.Bake(read, pack, faceMaterials, result.Notes, layerOnBlank: true, faceLayers: dialect?.FaceLayers ?? false, faceGrids: grids,
-                toon: dialect == null || dialect.Game == "sword-shield"); // (toon2: Sword/Shield's own models; Let's Go keeps its look)
+                toon: dialect == null || dialect.Game == "sword-shield", // (toon2: Sword/Shield's own models; Let's Go keeps its look)
+                irisUnder: true); // (faceblink: Sword/Shield's eyes drawn over their iris, Let's Go's design; Let's Go bakes every face layer anyway)
             result.Glb = GlbWriter.Write(model, baked.Textures, m => baked.Mappings[m.Name], null);
             var (modelHeight, battleHeight) = pack.BattleSize;
             var entry = new SvCatalog.Entry(species, form, gender, pack.Model, "", "", new string[0], new string[0], "");
@@ -362,8 +366,8 @@ namespace PokeModelExporter.Sword
         }
 
         public static Result Bake(SwshModelReader.Result model, SwshPack pack, HashSet<string> faceMaterials, List<string> notes, bool layerOnBlank = false, bool faceLayers = false,
-            IReadOnlyDictionary<string, (int Columns, int Rows)> faceGrids = null, bool toon = false) =>
-            Bake(model, file => pack.ReadNamed(file + ".bntx"), faceMaterials, notes, layerOnBlank, faceLayers, faceGrids, toon);
+            IReadOnlyDictionary<string, (int Columns, int Rows)> faceGrids = null, bool toon = false, bool irisUnder = false) =>
+            Bake(model, file => pack.ReadNamed(file + ".bntx"), faceMaterials, notes, layerOnBlank, faceLayers, faceGrids, toon, irisUnder);
 
         // readTexture: a texture's .bntx by its name (the material's file name), null when missing (scene models: their
         // folder's files, SwshEffectModel).
@@ -387,8 +391,16 @@ namespace PokeModelExporter.Sword
         // iris at the same place; without a grid, the mesh UVs the texel's own position maps to (the people's bake).
         // toon (PokeSim's toon look, toon2 2026-12-14: Sword/Shield's own models and people, never Let's Go's): each material's toon
         // values and its own ambient, emission-mask, light-table and sphere maps as they are (Toon below).
+        // irisUnder (faceblink 2026-12-15, Sword/Shield's own Pokemon): faceLayers' bake for the face atlases whose material draws
+        // its colour over its layer (SwitchPriority on: Let's Go's eye of lids and whites over an Iris layer, which Sword/Shield
+        // carries on Kingler, Krabby, Goldeen, Smoochum, Miltank, Celebi, the Galarian Zigzagoon line, Swoobat, Archen, Shelmet,
+        // Sizzlipede... 22 forms of the owner's cache). [data: pm0099_00 LEye / REye: Col0Tex Eye_col (its rest cell's eye
+        // see-through, alpha 0 over a skin-orange rgb), LyCol0Tex Iris_lyc (a white tile with the pupil) at 4 x 4, Layer1Enable 1,
+        // SwitchPriority 1, as Let's Go's pm0099_00 EyeL / EyeR with its Iris_col.] Left out, the rest cell's hidden rgb showed:
+        // Kingler's eyes looked shut at rest and "opened" on each blink, whose cells are drawn opaque. The materials with
+        // SwitchPriority off keep their bake (their layers sit over an opaque colour, or what they show isn't read yet).
         public static Result Bake(SwshModelReader.Result model, Func<string, byte[]> readTexture, HashSet<string> faceMaterials, List<string> notes, bool layerOnBlank = false, bool faceLayers = false,
-            IReadOnlyDictionary<string, (int Columns, int Rows)> faceGrids = null, bool toon = false)
+            IReadOnlyDictionary<string, (int Columns, int Rows)> faceGrids = null, bool toon = false, bool irisUnder = false)
         {
             var result = new Result();
             var decoded = new Dictionary<string, Bntx.Texture>();
@@ -467,8 +479,15 @@ namespace PokeModelExporter.Sword
 
                 Bntx.Texture layer = null;
                 if (!face && m.Flag("Layer1Enable") && (m.StaticValue("Layer1UvIdx", 0) == 0 || blankBase)) layer = Load(m.Texture("LyCol0Tex"));
-                // (lgpe1) a face atlas's own layer under its holes (faceLayers)
-                bool under = face && faceLayers && m.Flag("Layer1Enable") && m.StaticValue("Layer1UvIdx", 0) == 0 && Load(m.Texture("LyCol0Tex")) != null;
+                // (lgpe1) a face atlas's own layer under its holes (faceLayers; faceblink: irisUnder where its colour is drawn over it)
+                bool under = face && (faceLayers || irisUnder && m.Flag("SwitchPriority")) && m.Flag("Layer1Enable") && m.StaticValue("Layer1UvIdx", 0) == 0 && Load(m.Texture("LyCol0Tex")) != null;
+                // (faceblink 2026-12-15) A layer left unset, Let's Go's shared defaults (chara_d_white / chara_d_alpha: the people's
+                // unused slots, as their NormalMap, SphereMap and EmissionMask), lays nothing under the atlas: its own colours stay
+                // [data: tr0011_00_grass (Erika) draws her irises under its eyes' alpha 0 (44% dark there), L1ColTex chara_d_white;
+                // the white layer laid under them made her eyes blank white. The player characters' layers are real irises
+                // (tr0001_00_eye_lyc_99) under white holes; Misty's, Lance's and Trace's holes are white texels themselves].
+                bool unset = under && (m.Texture("LyCol0Tex") ?? "").StartsWith("chara_d_", StringComparison.Ordinal);
+                if (unset) under = false;
                 if (under) layer = Load(m.Texture("LyCol0Tex"));
                 var emi = m.Flag("EmissionMaskUse") ? Load(m.Texture("EmissionMaskTex")) : null;
                 float emiScale = m.Value("EmissionMaskVal", 1);
@@ -521,6 +540,7 @@ namespace PokeModelExporter.Sword
                             for (int c = 0; c < 3; c++) color[o + c] = (byte)Math.Round(l[c] + (color[o + c] - l[c]) * a);
                             color[o + 3] = 255;
                         }
+                        else if (unset) color[o + 3] = 255; // (faceblink) the atlas's own colours, opaque as the under-bake leaves them
                         else if (layer != null)
                         {
                             Sample(layer, (u - ltu) * lsu + lbu, (v - ltv) * lsv + lbv, lu, lv, l, 0);

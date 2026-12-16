@@ -20,14 +20,15 @@ namespace PokeModelExporter.Sword
     //     its joint numbers counting every bone (palette 2, as Sword/Shield's people);
     //   - the materials are CharaDefaultShader's with their own parameter names (L0ColTex, L0UVTranslateU...: SwshModelReader
     //     reads them under Sword/Shield's; CharaEyeShader's iris layer L1ColTex, at L1ScaleU/V, is baked under the eye atlas's holes
-    //     as the Pokemon's iris is), and the face is the eye material's 2 x 4 atlas (eyes, brows and lids drawn together)
+    //     as the Pokemon's iris is, unless it is the unset default chara_d_white / chara_d_alpha: most people draw their own eyes
+    //     under the alpha, faceblink), and the face is the eye material's 2 x 4 atlas (eyes, brows and lids drawn together)
     //     slid by the clips (uv:eye@u/@v, cells: U 0 / -0.5, V 0 / 0.25 / 0.5 / 0.75), never a bone: the blink is the
     //     atlas cell the face clip eye01 holds (V 0.75 on everyone read), as a quick clip of its own (eye_blink01: open, shut
     //     three frames, open at 30 fps, as Ultra Sun/Moon's people blink), and the plain face's eye_close is that cell.
     public static class LgpePeople
     {
         // The output's version (PokeSim's LgpeTrainerBodies / TrainerMotions stamps): bump when either export changes.
-        public const int Version = 2; // (2, padnon1: the eyes' rest cell also as KHR_texture_transform, for plain glTF importers)
+        public const int Version = 3; // (3, faceblink: an unset iris layer, chara_d_white / chara_d_alpha, isn't laid under the eye atlas: Erika's irises. 2, padnon1: the eyes' rest cell also as KHR_texture_transform, for plain glTF importers)
 
         public const string Folder = "archive/chara/data/tr/";
 
