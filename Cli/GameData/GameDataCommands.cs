@@ -33,6 +33,11 @@ public static class GameDataCommands
         return null;
     }
 
+    // (2026-12-16) PokeSim's dex lists every cosmetic forme since its cosmetic-forms change (Furfrou's trims, Flabebe's colours ...,
+    // "addedCosmetic": true; Deerling's seasons and the East seas were entries before). The game data keeps mapping the added ones to their base species, as before: they changed the
+    // spawn table (541 -> 556 entries, a new spawn key: every player's world) and refused the deploy of 0.7.27.
+    static bool Cosmetic(System.Text.Json.JsonElement species) => species.TryGetProperty("addedCosmetic", out var c) && c.ValueKind == System.Text.Json.JsonValueKind.True;
+
     public static bool Handles(string command) => command != null && Array.IndexOf(Commands, command) >= 0;
 
     public static string DefaultGames => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "PokeSim", "Games");
@@ -102,7 +107,7 @@ public static class GameDataCommands
                 {
                     int num = sp.Value.TryGetProperty("num", out var n) ? n.GetInt32() : 0;
                     int forme = sp.Value.TryGetProperty("formeIndex", out var fi) ? fi.GetInt32() : 0;
-                    if (num > 0 && !ids.ContainsKey((num, forme))) ids[(num, forme)] = sp.Name;
+                    if (num > 0 && !ids.ContainsKey((num, forme)) && !Cosmetic(sp.Value)) ids[(num, forme)] = sp.Name;
                 }
             // The game's internal species numbers -> national dex, from its own personal table.
             var personal = new SvPersonal(archive.Read(SvPersonal.Path), SvPersonal.FieldShift(SvCatalog.Open(archive.Read)?.Game));
@@ -140,7 +145,7 @@ public static class GameDataCommands
                 {
                     int num = sp.Value.TryGetProperty("num", out var n) ? n.GetInt32() : 0;
                     int forme = sp.Value.TryGetProperty("formeIndex", out var fi) ? fi.GetInt32() : 0;
-                    if (num > 0 && !ids.ContainsKey((num, forme))) ids[(num, forme)] = sp.Name;
+                    if (num > 0 && !ids.ContainsKey((num, forme)) && !Cosmetic(sp.Value)) ids[(num, forme)] = sp.Name;
                 }
                 foreach (var mv in doc.RootElement.GetProperty("moves").EnumerateObject())
                 {
@@ -189,7 +194,7 @@ public static class GameDataCommands
                 {
                     int num = sp.Value.TryGetProperty("num", out var n) ? n.GetInt32() : 0;
                     int forme = sp.Value.TryGetProperty("formeIndex", out var fi) ? fi.GetInt32() : 0;
-                    if (num > 0 && !ids.ContainsKey((num, forme))) ids[(num, forme)] = sp.Name;
+                    if (num > 0 && !ids.ContainsKey((num, forme)) && !Cosmetic(sp.Value)) ids[(num, forme)] = sp.Name;
                 }
             var personal = new SvPersonal(archive.Read(SvPersonal.Path), SvPersonal.FieldShift(SvCatalog.Open(archive.Read)?.Game));
             var nationalOf = new Dictionary<int, int>();
