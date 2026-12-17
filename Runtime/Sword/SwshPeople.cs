@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
 using PokeModelExporter.Export;
+using PokeModelExporter.Formats;
 using PokeModelExporter.Model;
 
 namespace PokeModelExporter.Sword
@@ -30,7 +31,7 @@ namespace PokeModelExporter.Sword
     public static class SwshPeople
     {
         // The output's version (PokeSim's SwshTrainerBodies / TrainerMotions stamps): bump when either export changes.
-        public const int Version = 5; // (5, faces1: the face loops face01-10_loop and the talking loops talk01-04_loop in the set; the body's helper nodes follow their scaled bones.) (4, face1: the gaze extremes fa0001-0003 in the set as eye_leftup / eye_center / eye_rightdown.) (3, toon2: the toon values and maps, SwshMaterials.Toon. 2, padnon1: the eyes' rest cell also as KHR_texture_transform, for plain glTF importers)
+        public const int Version = 6; // (6, faces1: the "eye:blank" channel, an eye's blank cell: a shock's white eyes, BlankEyes.) (5, faces1: the face loops face01-10_loop and the talking loops talk01-04_loop in the set; the body's helper nodes follow their scaled bones.) (4, face1: the gaze extremes fa0001-0003 in the set as eye_leftup / eye_center / eye_rightdown.) (3, toon2: the toon values and maps, SwshMaterials.Toon. 2, padnon1: the eyes' rest cell also as KHR_texture_transform, for plain glTF importers)
 
         // The people's joint indices count every bone (SwshModelReader palette 2): numbered as the Pokemon's (the skinning
         // bones of type 1 only) the arms' twist helpers (L/RArmEX, ForeArmEX, HandEX: type 1 too, but the numbering slips
@@ -245,7 +246,7 @@ namespace PokeModelExporter.Sword
             var battle = OpenBattle(game, id);
             if (battle == null) return null;
             var field = OpenField(game, id);
-            return ExportSet(OpenModel(game, id), battle, id, ClipName, field == null ? null : (set, model, clips) => AddClips(field, id, model, set, clips, FieldClipName));
+            return ExportSet(OpenModel(game, id), battle, id, ClipName, field == null ? null : (set, model, clips) => AddClips(field, id, model, set, clips, FieldClipName), shock: true);
         }
 
         // (trainerpose round 2) More clips of an archive into a set being made (ExportSet's more: the field clips here, Let's Go's
@@ -260,7 +261,8 @@ namespace PokeModelExporter.Sword
         // (lgpe1) The set from the model's archive and the battle clips' (LgpePeople: one archive), the clips named by
         // clipName; more: what a game adds before the set is written (Let's Go's quick blink and plain eyes from its atlas:
         // it may add clips with their channels).
-        internal static Set ExportSet(SwshPack pack, SwshPack battle, string id, Func<string, string, string> clipName, Action<Set, ModelData, List<AnimationData>> more = null)
+        // shock (faces1): each clip's "eye:blank" channel where an eye shows a blank cell (BlankEyes): Sword/Shield's people, not Let's Go's.
+        internal static Set ExportSet(SwshPack pack, SwshPack battle, string id, Func<string, string, string> clipName, Action<Set, ModelData, List<AnimationData>> more = null, bool shock = false)
         {
             var modelFile = pack?.ReadNamed(Short(id) + ".gfbmdl") ?? pack?.ModelFile;
             if (modelFile == null) return null;
@@ -272,9 +274,10 @@ namespace PokeModelExporter.Sword
             var faces = FaceMaterials(read, clips.Select(c => c.Item2));
             var materials = read.Materials.ToDictionary(m => m.Name);
             var meshes = new HashSet<string>(model.Meshes.Select(m => m.Name));
+            var blank = shock ? BlankEyes.Of(read, pack, faces, result.Notes) : null;
             foreach (var (clip, data) in clips)
             {
-                result.Channels[clip.Name] = Sample(clip, data, faces, materials, meshes);
+                result.Channels[clip.Name] = Sample(clip, data, faces, materials, meshes, blank);
                 // (face1) a face clip with no bone track (the gaze extremes fa0001-0003 key only the irises' UVs) holds the
                 // root still, so the set keeps it (a glTF animation needs a channel; PokeSim reads its "uv:" channels)
                 if (clip.Tracks.Count == 0 && model.Nodes.Count > 0)
@@ -303,6 +306,7 @@ namespace PokeModelExporter.Sword
                 AddPlainFace(result.Channels[clip.Name], model, clip, blink);
             }
             foreach (var clip in added) result.Moving[clip.Name] = Moving(model, clip);
+            if (blank != null) result.Notes.AddRange(blank.Measured);
             model.Meshes.Clear();
             model.Materials.Clear();
             result.Glb = GlbWriter.Write(model, new Dictionary<string, byte[]>(), null, null);
@@ -450,7 +454,7 @@ namespace PokeModelExporter.Sword
         static Vector4 RestST(SwshModelReader.Material m) =>
             ST(m, m.Value("ColorUVTranslateU", 0), m.Value("ColorUVTranslateV", 0), m.Value("ColorBaseU", 0), m.Value("ColorBaseV", 0));
 
-        static Channels Sample(AnimationData clip, byte[] data, HashSet<string> faces, Dictionary<string, SwshModelReader.Material> materials, HashSet<string> meshes)
+        static Channels Sample(AnimationData clip, byte[] data, HashSet<string> faces, Dictionary<string, SwshModelReader.Material> materials, HashSet<string> meshes, BlankEyes blank = null)
         {
             float sourceFps = clip.FramesPerSecond > 0 ? clip.FramesPerSecond : 60;
             float seconds = clip.FrameCount > 1 ? (clip.FrameCount - 1) / sourceFps : 0;
@@ -458,6 +462,7 @@ namespace PokeModelExporter.Sword
             var names = new List<string>();
             var columns = new List<Func<float, float>>(); // source frame -> value
             var tracks = SwshReaders.ReadMaterialTracks(data).Where(c => c.Kind == "value" && c.X != null).ToList();
+            var blankAt = new List<Func<float, bool>>(); // (faces1: each eye's cell blank at a source frame)
             foreach (var mat in faces.OrderBy(x => x, StringComparer.Ordinal))
             {
                 if (!materials.TryGetValue(mat, out var m)) continue;
@@ -468,6 +473,16 @@ namespace PokeModelExporter.Sword
                 Vector4 At(float f) => ST(m, tu != null ? Linear(tu, f) : rtu, tv != null ? Linear(tv, f) : rtv, bu != null ? Step(bu, f) : rbu, bv != null ? Step(bv, f) : rbv);
                 names.Add($"uv:{mat}@u"); columns.Add(f => At(f).Z);
                 names.Add($"uv:{mat}@v"); columns.Add(f => At(f).W);
+                if (blank != null && blank.Knows(mat) && (bu != null || bv != null))
+                    blankAt.Add(f => blank.Blank(mat, bu != null ? Step(bu, f) : rbu, bv != null ? Step(bv, f) : rbv));
+            }
+            // (faces1) "eye:blank": 1 while an eye shows a blank cell (a shock's white eyes), only in clips that ever do
+            if (blankAt.Count > 0)
+            {
+                bool Any(float f) { foreach (var b in blankAt) if (b(f)) return true; return false; }
+                bool ever = false;
+                for (int f = 0; f < frames && !ever; f++) ever = Any(Math.Min(f / Channels.Fps * sourceFps, Math.Max(0, clip.FrameCount - 1)));
+                if (ever) { names.Add("eye:blank"); columns.Add(f => Any(f) ? 1 : 0); }
             }
             foreach (var v in SwshReaders.ReadVisibility(data))
             {
@@ -512,6 +527,104 @@ namespace PokeModelExporter.Sword
             int i = 0;
             while (i + 1 < k.Times.Length && k.Times[i + 1] <= f + 1e-3f) i++;
             return k.Values[i];
+        }
+
+        // (faces1, PokeSim owner 2026-12-17: "the blank-white shock eye cells count as surprised") Which cells of each eye atlas show no
+        // iris: an eye material's colour atlas sampled as the game samples it, at (uv - translation) x scale + base (v up; image row
+        // 1 - v), over the middle of the eye's own UVs (its outline left out); its ink, how far each texel is from white (alpha
+        // weighed), against the rest cell's. Under Blankness of it the cell is blank: Leon's, Bede's and Opal's shocked white eyes,
+        // the Poke Kid's laugh. Other cells (half-closed irises, glances) keep their ink. Cells are measured once each.
+        internal sealed class BlankEyes
+        {
+            const float Blankness = 0.25f, Middle = 0.6f, LeastInk = 0.02f;
+            const int Grid = 20;
+            readonly Dictionary<string, Func<float, float, bool>> _blank = new Dictionary<string, Func<float, float, bool>>();
+            public readonly List<string> Measured = new List<string>(); // (what was found: notes for the set)
+
+            public bool Knows(string material) => _blank.ContainsKey(material);
+            public bool Blank(string material, float baseU, float baseV) => _blank.TryGetValue(material, out var f) && f(baseU, baseV);
+
+            public static BlankEyes Of(SwshModelReader.Result read, SwshPack pack, IEnumerable<string> faces, List<string> notes)
+            {
+                var result = new BlankEyes();
+                foreach (var name in faces)
+                {
+                    if (name.IndexOf("eye", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                    var m = read.Materials.FirstOrDefault(x => x.Name == name);
+                    string file = m?.Texture("Col0Tex");
+                    byte[] bytes = file != null ? pack?.ReadNamed(file + ".bntx") : null;
+                    if (bytes == null) continue;
+                    Bntx.Texture tex;
+                    try { tex = Bntx.Read(bytes); }
+                    catch (Exception e) { notes.Add($"{name}: its atlas {file}: {e.Message}"); continue; }
+                    // The eye's own UVs (the game's, v up: the reader keeps them v down).
+                    float u0 = float.MaxValue, v0 = float.MaxValue, u1 = float.MinValue, v1 = float.MinValue;
+                    foreach (var mesh in read.Model.Meshes)
+                    {
+                        if (mesh.TexCoords.Count == 0 || mesh.TexCoords[0] == null) continue;
+                        foreach (var sub in mesh.SubMeshes)
+                        {
+                            if (sub.Material != name) continue;
+                            foreach (int i in sub.Indices)
+                            {
+                                var uv = mesh.TexCoords[0][i];
+                                u0 = Math.Min(u0, uv.X); u1 = Math.Max(u1, uv.X);
+                                v0 = Math.Min(v0, 1 - uv.Y); v1 = Math.Max(v1, 1 - uv.Y);
+                            }
+                        }
+                    }
+                    if (u0 > u1) continue;
+                    float cu = (u0 + u1) / 2, cv = (v0 + v1) / 2, hu = (u1 - u0) * Middle / 2, hv = (v1 - v0) * Middle / 2;
+                    var (wu, wv) = SwshMaterials.WrapOf(m, "Col0Tex");
+                    float su = m.Value("ColorUVScaleU", 1), sv = m.Value("ColorUVScaleV", 1), tu = m.Value("ColorUVTranslateU", 0), tv = m.Value("ColorUVTranslateV", 0);
+                    float Ink(float baseU, float baseV)
+                    {
+                        double ink = 0;
+                        for (int y = 0; y < Grid; y++)
+                            for (int x = 0; x < Grid; x++)
+                            {
+                                float u = cu - hu + 2 * hu * (x + 0.5f) / Grid, v = cv - hv + 2 * hv * (y + 0.5f) / Grid;
+                                float au = Fold((u - tu) * su + baseU, wu), av = Fold((v - tv) * sv + baseV, wv);
+                                int px = Math.Min(tex.Width - 1, Math.Max(0, (int)(au * tex.Width))), py = Math.Min(tex.Height - 1, Math.Max(0, (int)((1 - av) * tex.Height)));
+                                int at = (py * tex.Width + px) * 4;
+                                int least = Math.Min(tex.Rgba[at], Math.Min(tex.Rgba[at + 1], tex.Rgba[at + 2]));
+                                ink += (1 - least / 255.0) * (tex.Rgba[at + 3] / 255.0);
+                            }
+                        return (float)(ink / (Grid * Grid));
+                    }
+                    float rbu = m.Value("ColorBaseU", 0), rbv = m.Value("ColorBaseV", 0), rest = Ink(rbu, rbv);
+                    if (rest < LeastInk) { result.Measured.Add($"{name}: no iris at rest ({rest:0.000}): no blank cells told"); continue; }
+                    var cache = new Dictionary<(int, int), bool>();
+                    result._blank[name] = (baseU, baseV) =>
+                    {
+                        var key = ((int)Math.Round(baseU * 1000), (int)Math.Round(baseV * 1000));
+                        lock (cache)
+                        {
+                            if (cache.TryGetValue(key, out var known)) return known;
+                            float ink = Ink(baseU, baseV);
+                            bool blank = ink < rest * Blankness;
+                            cache[key] = blank;
+                            result.Measured.Add($"{name} cell {baseU:0.###},{baseV:0.###}: ink {ink:0.000} against {rest:0.000} at rest{(blank ? ": blank" : "")}");
+                            return blank;
+                        }
+                    };
+                }
+                return result;
+            }
+
+            static float Fold(float c, int mode)
+            {
+                switch (mode)
+                {
+                    case 1: case 3: return Math.Max(0, Math.Min(0.99999f, c));
+                    case 2:
+                    {
+                        float m = c - 2 * (float)Math.Floor(c / 2);
+                        return m > 1 ? 2 - m : m;
+                    }
+                    default: return c - (float)Math.Floor(c);
+                }
+            }
         }
     }
 }
