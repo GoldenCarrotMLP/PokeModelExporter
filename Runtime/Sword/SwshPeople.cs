@@ -30,7 +30,7 @@ namespace PokeModelExporter.Sword
     public static class SwshPeople
     {
         // The output's version (PokeSim's SwshTrainerBodies / TrainerMotions stamps): bump when either export changes.
-        public const int Version = 4; // (4, face1: the gaze extremes fa0001-0003 in the set as eye_leftup / eye_center / eye_rightdown.) (3, toon2: the toon values and maps, SwshMaterials.Toon. 2, padnon1: the eyes' rest cell also as KHR_texture_transform, for plain glTF importers)
+        public const int Version = 5; // (5, faces1: the face loops face01-10_loop and the talking loops talk01-04_loop in the set; the body's helper nodes follow their scaled bones.) (4, face1: the gaze extremes fa0001-0003 in the set as eye_leftup / eye_center / eye_rightdown.) (3, toon2: the toon values and maps, SwshMaterials.Toon. 2, padnon1: the eyes' rest cell also as KHR_texture_transform, for plain glTF importers)
 
         // The people's joint indices count every bone (SwshModelReader palette 2): numbered as the Pokemon's (the skinning
         // bones of type 1 only) the arms' twist helpers (L/RArmEX, ForeArmEX, HandEX: type 1 too, but the numbering slips
@@ -96,6 +96,13 @@ namespace PokeModelExporter.Sword
                 // (face1) the iris's gaze extremes and its centre (fa0001_eye_leftup, fa0002_eye_center, fa0003_eye_rightdown):
                 // PokeSim's gaze slides the iris between them
                 if (n >= 1 && n <= 3 && (part == "eye_leftup" || part == "eye_center" || part == "eye_rightdown")) return part;
+                // (faces1, PokeSim owner 2026-12-17: the sets' facial expressions on the avatars that wear them) the ten expressions
+                // fa0011-0020 face01-10_loop (held poses of the face's bones and the eyes' cells; every one of the 106 battle sets
+                // has all ten) and the four talking loops fa0051-0054 speak01-04_loop (the jaw, lips, teeth and tongue), the latter
+                // as talk01-04_loop: "speak01_loop" is a person's body gesture PokeSim asks a set for by name while it talks, which
+                // a face-only clip must never answer
+                if (n >= 11 && n <= 20 && part == $"face{n - 10:00}_loop") return part;
+                if (n >= 51 && n <= 54 && part == $"speak{n - 50:00}_loop") return $"talk{n - 50:00}_loop";
                 return null;
             }
             if (n >= 10 && n < 90 || n > 92) return n == 24 || n == 25 || n == 27 ? Map(part) : null;
