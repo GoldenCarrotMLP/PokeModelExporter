@@ -28,6 +28,11 @@ namespace PokeModelExporter.Sword
     public static class LgpePeople
     {
         // The output's version (PokeSim's LgpeTrainerBodies / TrainerMotions stamps): bump when either export changes.
+        // (faces2) The battle set's own version, apart from the body's (PokeSim's LgpeSetStamp has both, the body's stamp only Version):
+        // a change to ExportSet alone re-converts the sets, not every body. (1, faces2: the talking clip zz9999_mouth01 as talk01_loop,
+        // the eye states from the face clip's timing: the blink half / shut as eye_close 0.5 / 1, "lgpe:determined", "lgpe:dismayed";
+        // no quick blink for a face without a blink, Brock's.)
+        public const int SetVersion = 1;
         public const int Version = 3; // (3, faceblink: an unset iris layer, chara_d_white / chara_d_alpha, isn't laid under the eye atlas: Erika's irises. 2, padnon1: the eyes' rest cell also as KHR_texture_transform, for plain glTF importers)
 
         public const string Folder = "archive/chara/data/tr/";
@@ -75,6 +80,11 @@ namespace PokeModelExporter.Sword
             return $"{Short(id)}_{(clip.StartsWith("zz", StringComparison.Ordinal) ? "8" : "1")}{clip.Substring(2, 4)}_{part}";
         }
 
+        // (faces2) The set's clips: ClipName's and the talking face clip zz9999_mouth01 as talk01_loop (the mouth's bones, its jaw
+        // giving the plain face's mouth_a: SwshPeople.AddPlainFace; its eyes' track, the atlas stepped through as zz9999_eye01 does,
+        // is left out: Blink). Not the body's.
+        public static string SetClipName(string id, string clip) => clip == "zz9999_mouth01" ? $"{Short(id)}_89998_talk01_loop" : ClipName(id, clip);
+
         public static SwshPeople.Body ExportBody(LgpeGame game, string id)
         {
             var pack = Open(game, id);
@@ -97,7 +107,7 @@ namespace PokeModelExporter.Sword
             var pack = Open(game, id);
             if (pack == null || !pack.Clips.ContainsKey("ba0001_wait01_loop")) return null;
             // (trainerpose round 2) with the person's field stand, walk and run from its field list (FieldClipName)
-            return SwshPeople.ExportSet(pack, pack, id, ClipName, (set, model, clips) => { Blink(set, model, clips); SwshPeople.AddClips(pack, id, model, set, clips, FieldClipName); });
+            return SwshPeople.ExportSet(pack, pack, id, SetClipName, (set, model, clips) => { Blink(set, model, clips, id); SwshPeople.AddClips(pack, id, model, set, clips, FieldClipName); });
         }
 
         // (trainerpose round 2, PokeSim owner 2026-12-15: a player's chosen set's own walk) The field list's stand, walk and run
@@ -110,56 +120,95 @@ namespace PokeModelExporter.Sword
             return part == null ? null : $"{Short(id)}_0{clip.Substring(2, 4)}_{part}";
         }
 
-        // The quick blink and the plain face's eyes from the atlas (before the set is written: SwshPeople.ExportSet's hook).
-        static void Blink(SwshPeople.Set set, ModelData model, List<AnimationData> clips)
+        // The face's states and the quick blink from the atlas (before the set is written: SwshPeople.ExportSet's hook). (faces2,
+        // PokeSim owner 2026-12-17: one table for every body) The face clip zz9999_eye01 steps through the eye atlas at the same
+        // moments on all 53 people with a battle set (60 fps keys 20, 40, 60, 80; 42 of them exactly so): the blink's half and shut,
+        // then the determined face order01, the entrance's held pose and the throw show (column 0 row 3) and the dismayed one at the
+        // loss's start (column 1 row 0). A moment showing the rest or an earlier state is no state of that person's: Brock, tr0032 and
+        // tr0044 have no half or shut, Chase and Elaine (their own Leye / Reye) only half and shut, tr0023 no determined, tr0089 and
+        // tr0090 no dismayed. Every clip then gets each eye's closing (half 0.5, shut 1), "lgpe:determined" and "lgpe:dismayed" where
+        // it shows them (TrainerFace.LgpeFaces); the talking clip loses the eyes' track. The quick blink: open, shut (or half), open on
+        // each eye material; none for a face with neither. (Until faces2 the shut cell was the one the face clip held longest: on
+        // Brock, tr0032 and tr0044 the determined face, so an avatar wearing their sets shut its eyes through their order and throw.)
+        static readonly (string state, int frame)[] EyeStates = { ("half", 15), ("shut", 25), ("determined", 35), ("dismayed", 40) }; // (30 fps: the middle of each step, the last key)
+
+        // Blaine's cells past the open one are his sunglasses' glints and flames over the same open eyes (his battle clips cycle
+        // them: column 1 row 0 through his fidget, three in his entrance's loop): no blink, no face, no states; until faces2 his
+        // quick blink flashed a flame.
+        static readonly HashSet<string> NoEyeStates = new HashSet<string>(StringComparer.Ordinal) { "tr0014_00_fire" };
+
+        static bool SameCell(float au, float av, float bu, float bv) => Math.Abs(au - bu) < 0.02f && Math.Abs(av - bv) < 0.02f;
+
+        static void Blink(SwshPeople.Set set, ModelData model, List<AnimationData> clips, string id)
         {
             var eye = clips.FirstOrDefault(c => c.Name.EndsWith("_eye_close01", StringComparison.Ordinal));
-            if (eye == null || !set.Channels.TryGetValue(eye.Name, out var ch)) return;
-            var shut = new Dictionary<string, (float ru, float rv, float su, float sv)>();
-            foreach (var name in ch.Names.Where(n => n.StartsWith("uv:", StringComparison.Ordinal) && n.EndsWith("@u", StringComparison.Ordinal)))
+            if (eye == null || !set.Channels.TryGetValue(eye.Name, out var ch) || ch.Frames < 2) return;
+            // (the face clip's own names and values as read: the loop below gives every clip, this one too, new arrays)
+            string[] eyeNames = ch.Names;
+            float[] eyeValues = ch.Values;
+            int n0 = eyeNames.Length, eyeFrames = ch.Frames;
+            var mats = eyeNames.Where(x => x.StartsWith("uv:", StringComparison.Ordinal) && x.EndsWith("@u", StringComparison.Ordinal)).Select(x => x.Substring(3, x.Length - 5))
+                .Where(m => Array.IndexOf(eyeNames, $"uv:{m}@v") >= 0).ToList();
+            if (mats.Count == 0) return;
+            (float u, float v) At(string m, int f)
             {
-                string mat = name.Substring(3, name.Length - 5);
-                int u = Array.IndexOf(ch.Names, name), v = Array.IndexOf(ch.Names, $"uv:{mat}@v");
-                if (v < 0 || ch.Frames < 2) continue;
-                int n = ch.Names.Length;
-                float ru = ch.Values[u], rv = ch.Values[v]; // (frame 0: the rest cell)
-                // The cell the clip holds longest away from rest (snapped to the frame values as they are).
-                var held = Enumerable.Range(0, ch.Frames).Select(f => (ch.Values[f * n + u], ch.Values[f * n + v]))
-                    .Where(c => Math.Abs(c.Item1 - ru) > 1e-3f || Math.Abs(c.Item2 - rv) > 1e-3f)
-                    .GroupBy(c => (Math.Round(c.Item1, 3), Math.Round(c.Item2, 3))).OrderByDescending(g => g.Count()).FirstOrDefault();
-                if (held == null || held.Count() < 3) continue;
-                shut[mat] = (ru, rv, (float)held.Key.Item1, (float)held.Key.Item2);
-                set.Notes.Add($"blink {mat}: rest ({ru:0.###}, {rv:0.###}), shut ({held.Key.Item1:0.###}, {held.Key.Item2:0.###}) {held.Count()} frames");
+                f = Math.Min(f, eyeFrames - 1);
+                return (eyeValues[f * n0 + Array.IndexOf(eyeNames, $"uv:{m}@u")], eyeValues[f * n0 + Array.IndexOf(eyeNames, $"uv:{m}@v")]);
             }
-            if (shut.Count == 0) return;
-            // The plain face: an eye at the shut cell is closed (every clip).
+            // The person's states, read on the first eye material (both eyes switch together).
+            string first = mats[0];
+            var rest = At(first, 0);
+            var states = new Dictionary<string, int>();
+            bool none = NoEyeStates.Contains(id);
+            if (none) set.Notes.Add("no eye states (its cells are glints over the same eyes)");
+            else foreach (var (state, frame) in EyeStates)
+            {
+                var c = At(first, frame);
+                if (SameCell(c.u, c.v, rest.u, rest.v) || states.Values.Any(f => SameCell(At(first, f).u, At(first, f).v, c.u, c.v))) continue;
+                states[state] = frame;
+            }
+            set.Notes.Add($"eye states on {first}: rest ({rest.u:0.###}, {rest.v:0.###}){string.Concat(states.Select(kv => $", {kv.Key} ({At(first, kv.Value).u:0.###}, {At(first, kv.Value).v:0.###})"))}");
+            // Every clip: each eye's closing and the two faces; the talking clip without the eyes' track.
             foreach (var kv in set.Channels.ToList())
             {
                 var c = kv.Value;
-                if (c.Names.Contains("eye_l:eye_close")) continue;
-                var cols = new List<float[]>();
-                foreach (var (mat, cell) in shut)
+                int n = c.Names.Length;
+                if (kv.Key.EndsWith("_talk01_loop", StringComparison.Ordinal))
                 {
-                    int u = Array.IndexOf(c.Names, $"uv:{mat}@u"), v = Array.IndexOf(c.Names, $"uv:{mat}@v");
-                    if (u < 0 || v < 0) continue;
-                    var col = new float[c.Frames];
-                    for (int f = 0; f < c.Frames; f++)
-                        col[f] = Math.Abs(c.Values[f * c.Names.Length + u] - cell.su) < 0.02f && Math.Abs(c.Values[f * c.Names.Length + v] - cell.sv) < 0.02f ? 1 : 0;
-                    cols.Add(col);
-                    break;
+                    // (its eyes step through the atlas as the face clip's do: no blink or face while it talks)
+                    var keep = Enumerable.Range(0, n).Where(i => !mats.Any(m => c.Names[i] == $"uv:{m}@u" || c.Names[i] == $"uv:{m}@v")).ToArray();
+                    var kept = new float[c.Frames * keep.Length];
+                    for (int f = 0; f < c.Frames; f++) for (int k = 0; k < keep.Length; k++) kept[f * keep.Length + k] = c.Values[f * n + keep[k]];
+                    c.Names = keep.Select(i => c.Names[i]).ToArray();
+                    c.Values = kept;
+                    continue;
                 }
-                if (cols.Count == 0) continue;
-                int n = c.Names.Length, m = n + 2;
+                int u = Array.IndexOf(c.Names, $"uv:{first}@u"), v = Array.IndexOf(c.Names, $"uv:{first}@v");
+                if (u < 0 || v < 0 || c.Names.Contains("eye_l:eye_close")) continue;
+                bool Shows(int f, string state) => states.TryGetValue(state, out int at) && SameCell(c.Values[f * n + u], c.Values[f * n + v], At(first, at).u, At(first, at).v);
+                var closing = new float[c.Frames];
+                var faces = new[] { ("lgpe:determined", new float[c.Frames]), ("lgpe:dismayed", new float[c.Frames]) };
+                for (int f = 0; f < c.Frames; f++)
+                {
+                    closing[f] = Shows(f, "shut") ? 1 : Shows(f, "half") ? 0.5f : 0;
+                    faces[0].Item2[f] = Shows(f, "determined") ? 1 : 0;
+                    faces[1].Item2[f] = Shows(f, "dismayed") ? 1 : 0;
+                }
+                var added = new List<(string, float[])> { ("eye_l:eye_close", closing), ("eye_r:eye_close", closing) };
+                added.AddRange(faces.Where(x => x.Item2.Any(w => w > 0)));
+                int m = n + added.Count;
                 var values = new float[c.Frames * m];
                 for (int f = 0; f < c.Frames; f++)
                 {
                     Array.Copy(c.Values, f * n, values, f * m, n);
-                    values[f * m + n] = values[f * m + n + 1] = cols[0][f];
+                    for (int k = 0; k < added.Count; k++) values[f * m + n + k] = added[k].Item2[f];
                 }
-                c.Names = c.Names.Concat(new[] { "eye_l:eye_close", "eye_r:eye_close" }).ToArray();
+                c.Names = c.Names.Concat(added.Select(x => x.Item1)).ToArray();
                 c.Values = values;
             }
-            // The quick blink: open, shut for three frames, open (30 fps, ~0.13 s).
+            // The quick blink: open, shut for three frames, open (30 fps, ~0.13 s), each eye material on its own shut (or half) cell.
+            int blinkAt = states.TryGetValue("shut", out int sf) ? sf : states.TryGetValue("half", out int hf) ? hf : -1;
+            if (blinkAt < 0) { set.Notes.Add("no quick blink: the face has no half or shut cell"); return; }
             var waist = model.Nodes.FirstOrDefault(x => x.Name == "Waist") ?? model.Nodes[0];
             var quick = new AnimationData { Name = $"{Short(eye.Name)}_80005_eye_blink01", FramesPerSecond = 30, FrameCount = 5 };
             var times = Enumerable.Range(0, quick.FrameCount).Select(f => (float)f).ToArray();
@@ -172,12 +221,15 @@ namespace PokeModelExporter.Sword
             });
             var names = new List<string>();
             var columns = new List<float[]>();
-            foreach (var (mat, cell) in shut)
+            foreach (var mat in mats)
             {
-                names.Add($"uv:{mat}@u"); columns.Add(new[] { cell.ru, cell.su, cell.su, cell.su, cell.ru });
-                names.Add($"uv:{mat}@v"); columns.Add(new[] { cell.rv, cell.sv, cell.sv, cell.sv, cell.rv });
+                var (ru, rv) = At(mat, 0);
+                var (su, sv) = At(mat, blinkAt);
+                names.Add($"uv:{mat}@u"); columns.Add(new[] { ru, su, su, su, ru });
+                names.Add($"uv:{mat}@v"); columns.Add(new[] { rv, sv, sv, sv, rv });
             }
-            var shutness = new[] { 0f, 1, 1, 1, 0 };
+            float most = states.ContainsKey("shut") ? 1 : 0.5f;
+            var shutness = new[] { 0f, most, most, most, 0 };
             names.Add("eye_l:eye_close"); columns.Add(shutness);
             names.Add("eye_r:eye_close"); columns.Add(shutness);
             var quickCh = new SwshPeople.Channels { Frames = 5, Names = names.ToArray(), Values = new float[5 * names.Count] };

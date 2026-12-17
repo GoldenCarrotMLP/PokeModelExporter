@@ -40,6 +40,10 @@ namespace PokeModelExporter.Masters
     public static class MastersPeople
     {
         // The output's version (PokeSim's MastersTrainerBodies / TrainerMotions stamps): bump when either export changes.
+        // (faces2) The battle set's own version, apart from the body's (PokeSim's MastersSetStamp has both, the body's stamp only
+        // Version): a change to ExportSet alone re-converts the sets, not every body. (1, faces2: the face slots 310_uv_02-10 / 20 as
+        // faceNN_loop, the talking clips 320_NN as talkNN_loop, and every clip's "masters:faceNN" flags.)
+        public const int SetVersion = 1;
         public const int Version = 8; // (8, face1: the face atlas's glance cells, 310_uv_11-14, with the way each moves the pupils, in the root extras "pokesimGaze".) (7, faceblink: each texture unit's UV scale, UvScaleU / V: a face's light mask is one atlas cell. 6, toon2: the rim family's values. 5, mtr8: the materials' own back-face culling. 2, mtr3: the face material's FaceST extras; ExportSet. 3, mtr4: the springs, "mastersDynamics". 4, mtr6: PokeSim's own springs fitted to the clips, "mastersOwnSprings")
 
         public sealed class Body
@@ -677,8 +681,9 @@ namespace PokeModelExporter.Masters
         // The person's battle set: the skeleton with the clips above renamed to Scarlet/Violet's parts, the held parts
         // (HeldParts), the quick blink (eye_blink01: a still body, the face's cells), and per clip the bones it moves and its
         // non-bone channels at 30 fps (the face's cells "uv:", the plain face's eye_close when the face shows the blink's
-        // shut cell, mouth_a from the lower jaw). No loss: PokeSim adds Scarlet/Violet's (TrainerMotions.Masters). Null: no
-        // model, or no battle clip.
+        // shut cell, the mouth's vowels from the lips; faces2: the face slots' "masters:faceNN"), and (faces2) the face slots and the
+        // talking clips as face-only loops. No loss: PokeSim adds Scarlet/Violet's (TrainerMotions.Masters). Null: no model, or no
+        // battle clip.
         public static SwshPeople.Set ExportSet(MastersGame game, string actor)
         {
             var files = game.Model(actor);
@@ -692,6 +697,10 @@ namespace PokeModelExporter.Masters
             string face = FaceMaterialOf(files, lmd.Meshes.Select(m => m.Material).Where(m => m != null).Distinct());
             var blink = FaceCells(game, game.FindAnimation(actor, "310_uv_01"));
             Vector2? shut = blink != null && blink.Values.Length > 0 ? ShutCell(blink) : (Vector2?)null;
+            // (faces2) a blink that never leaves the open face's cell (27 of the 1,006 battle sets' 310_uv_01: Iono's) shuts nothing:
+            // until faces2 every frame on the open face counted as eyes shut
+            if (shut is Vector2 none && none.LengthSquared() < 1e-4f) { shut = null; result.Notes.Add("the blink stays on the open face's cell: no shut eyes"); }
+            var slots = face != null ? FaceSlotCells(game, actor, result.Notes) : new List<(string, Vector2)>();
             var clips = new List<AnimationData>();
             foreach (var (clip, part, number) in Parts)
             {
@@ -702,7 +711,7 @@ namespace PokeModelExporter.Masters
                 if (anim == null) continue;
                 anim.Loop = part.EndsWith("_loop", StringComparison.Ordinal);
                 clips.Add(anim);
-                result.Channels[anim.Name] = Channels(anim, face, FaceCells(game, seqPath, seq), shut, model, result.Notes);
+                result.Channels[anim.Name] = Channels(anim, face, FaceCells(game, seqPath, seq), shut, model, result.Notes, slots);
                 foreach (var (from, heldPart, heldNumber) in HeldParts)
                 {
                     if (from != part) continue;
@@ -719,6 +728,31 @@ namespace PokeModelExporter.Masters
                 result.Channels[quick.Name] = Channels(quick, face, blink, shut, model, result.Notes);
             }
             else result.Notes.Add("no face blink (no 310_uv_01 or no face material)");
+            // (faces2) The face slots, each its cell held on a still body (faceNN_loop: the slot's flag on), and the talking clips
+            // 320_NN (talkNN_loop: the mouth's twelve bones, the face at rest). Face-only clips: no body pose of their own.
+            foreach (var (id, cell) in slots)
+            {
+                var still = Held(null, ClipName(actor, 81000 + int.Parse(id), $"face{id}_loop"), model, 0.2f);
+                still.Loop = true;
+                clips.Add(still);
+                var held = new Cells { Duration = 0.2f, Times = new[] { 0f }, Values = new[] { cell } };
+                result.Channels[still.Name] = Channels(still, face, held, shut, model, result.Notes, slots, heldFace: true);
+            }
+            var talking = new List<string>();
+            foreach (var (number, mouthPath) in game.Animations(actor).Select(a => (a.Id, a.Path)).Where(a => MouthClip.IsMatch(a.Path)).OrderBy(a => a.Path, StringComparer.Ordinal))
+            {
+                string id = MouthClip.Match(mouthPath).Groups[1].Value;
+                if (talking.Contains(id)) continue;
+                var mouthSeq = game.ReadSequence(mouthPath);
+                var talk = ReadClip(game, mouthSeq.Body, ClipName(actor, 83000 + int.Parse(id), $"talk{id}_loop"), nodeIndex, result.Notes);
+                if (talk == null) continue;
+                talk.Loop = true;
+                clips.Add(talk);
+                result.Channels[talk.Name] = Channels(talk, face, null, shut, model, result.Notes);
+                talking.Add(id);
+            }
+            if (slots.Count > 0 || talking.Count > 0)
+                result.Notes.Add($"face slots {string.Join(" ", slots.Select(s => $"{s.Item1}@{(int)Math.Round(Math.Abs(s.Item2.X) / 0.25f)},{(int)Math.Round(Math.Abs(s.Item2.Y) / 0.25f)}"))}; talking {string.Join(" ", talking)}");
             foreach (var clip in clips)
             {
                 model.Animations.Add(clip);
@@ -835,6 +869,27 @@ namespace PokeModelExporter.Masters
             return cells;
         }
 
+        // (faces2, PokeSim owner 2026-12-17: one named slot -> expression table for every body) The face slots PokeSim names
+        // (TrainerFace.MastersFaces): 02-10 and 20, each the cell its 310_uv_NN clip ends on (the clip is a 0.2 s blink into it);
+        // 01 is the blink, 11-14 the glances (the gaze's). A slot on the open face's cell (0, 0) is a spare: left out (no face).
+        // The person's own cells, so a body whose slots sit elsewhere (Hala's 07 / 08) still names them right.
+        static readonly string[] FaceSlots = { "02", "03", "04", "05", "06", "07", "08", "09", "10", "20" };
+        static readonly System.Text.RegularExpressions.Regex MouthClip = new System.Text.RegularExpressions.Regex(@"_320_(\d+)\.animseq$");
+
+        static List<(string, Vector2)> FaceSlotCells(MastersGame game, string actor, List<string> notes)
+        {
+            var slots = new List<(string, Vector2)>();
+            foreach (var id in FaceSlots)
+            {
+                var c = FaceCells(game, game.FindAnimation(actor, "310_uv_" + id));
+                if (c == null || c.Values.Length == 0) continue;
+                var cell = c.Values[c.Values.Length - 1];
+                if (cell.LengthSquared() < 1e-4f) { notes.Add($"face slot {id}: the open face's cell, left out"); continue; }
+                slots.Add((id, cell));
+            }
+            return slots;
+        }
+
         // The blink's shut cell: the one farthest from the open (first) cell.
         static Vector2 ShutCell(Cells blink)
         {
@@ -853,8 +908,56 @@ namespace PokeModelExporter.Masters
         }
 
         // A clip's channels at 30 fps (SwshPeople.Channels.Fps): the face's cells as Unity's _ST offset (-u, +v), the plain face's
-        // eyes shut on the blink's shut cell, the mouth's opening from the lower jaw's turn (over 2 degrees, full at 17).
-        static SwshPeople.Channels Channels(AnimationData clip, string face, Cells cells, Vector2? shut, ModelData model, List<string> notes)
+        // eyes shut on the blink's shut cell, the mouth's "aa" / "ih" / "oh" from the lips (MouthShape; faces2) or, on a body without
+        // them, "aa" from the lower jaw's turn (over 2 degrees, full at 17). slots (faces2): "masters:faceNN" 1 while the face shows that slot's cell (only the slots it shows); a slot on the blink's
+        // shut cell (20, eyes shut) only once the eyes have stayed shut HeldShut frames (a blink is no face), or on a held face
+        // (heldFace: a faceNN_loop).
+        const int HeldShut = 12; // (0.4 s at 30 fps; a blink shuts for ~0.1 s)
+
+        static SwshPeople.Channels Channels(AnimationData clip, string face, Cells cells, Vector2? shut, ModelData model, List<string> notes,
+            List<(string, Vector2)> slots = null, bool heldFace = false)
+        {
+            var result = PlainChannels(clip, face, cells, shut, model);
+            if (slots == null || slots.Count == 0 || face == null || cells == null) return result;
+            float fps = clip.FramesPerSecond > 0 ? clip.FramesPerSecond : 30, seconds = clip.FrameCount > 1 ? (clip.FrameCount - 1) / fps : 0;
+            int frames = result.Frames;
+            var at = new Vector2[frames];
+            for (int f = 0; f < frames; f++) at[f] = CellAt(cells, Math.Min(f / SwshPeople.Channels.Fps, seconds));
+            // (each frame inside a run of the shut cell at least HeldShut long)
+            var keptShut = new bool[frames];
+            if (shut is Vector2 s)
+                for (int f = 0; f < frames;)
+                {
+                    if ((at[f] - s).LengthSquared() >= 1e-4f) { f++; continue; }
+                    int end = f;
+                    while (end < frames && (at[end] - s).LengthSquared() < 1e-4f) end++;
+                    for (int k = f; k < end; k++) keptShut[k] = heldFace || end - f >= HeldShut;
+                    f = end;
+                }
+            var added = new List<(string, float[])>();
+            foreach (var (id, cell) in slots)
+            {
+                bool onShut = shut is Vector2 sh && (cell - sh).LengthSquared() < 1e-4f;
+                var column = new float[frames];
+                bool any = false;
+                for (int f = 0; f < frames; f++)
+                    if ((at[f] - cell).LengthSquared() < 1e-4f && (!onShut || keptShut[f])) { column[f] = 1; any = true; }
+                if (any) added.Add(($"masters:face{id}", column));
+            }
+            if (added.Count == 0) return result;
+            int n = result.Names.Length, m = n + added.Count;
+            var values = new float[frames * m];
+            for (int f = 0; f < frames; f++)
+            {
+                Array.Copy(result.Values, f * n, values, f * m, n);
+                for (int c = 0; c < added.Count; c++) values[f * m + n + c] = added[c].Item2[f];
+            }
+            result.Names = result.Names.Concat(added.Select(a => a.Item1)).ToArray();
+            result.Values = values;
+            return result;
+        }
+
+        static SwshPeople.Channels PlainChannels(AnimationData clip, string face, Cells cells, Vector2? shut, ModelData model)
         {
             float fps = clip.FramesPerSecond > 0 ? clip.FramesPerSecond : 30, seconds = clip.FrameCount > 1 ? (clip.FrameCount - 1) / fps : 0;
             int frames = Math.Max(2, (int)Math.Ceiling(seconds * SwshPeople.Channels.Fps) + 1);
@@ -873,7 +976,17 @@ namespace PokeModelExporter.Masters
             }
             var jaw = model.Nodes.FirstOrDefault(n => n.Name == "LowerJaw");
             var jawTrack = clip.Tracks.FirstOrDefault(t => t.Bone == "LowerJaw")?.Rotation;
-            if (jaw != null && jawTrack != null)
+            var mouth = MouthShape.Of(model);
+            if (mouth != null && mouth.Moves(clip))
+            {
+                // (faces2) the lips' opening and the corners' gap, as Sword/Shield's (MouthShape)
+                var shapes = new Dictionary<float, (float a, float i, float o)>();
+                (float a, float i, float o) At(float t) => shapes.TryGetValue(t, out var s) ? s : shapes[t] = mouth.At(clip, t * fps);
+                names.Add("mouth:mouth_a"); columns.Add(t => At(t).a);
+                names.Add("mouth:mouth_i"); columns.Add(t => At(t).i);
+                names.Add("mouth:mouth_o"); columns.Add(t => At(t).o);
+            }
+            else if (jaw != null && jawTrack != null)
             {
                 names.Add("mouth:mouth_a");
                 columns.Add(t =>
@@ -890,6 +1003,86 @@ namespace PokeModelExporter.Masters
                 for (int c = 0; c < names.Count; c++) result.Values[f * names.Count + c] = columns[c](t);
             }
             return result;
+        }
+
+        // (faces2, PokeSim owner 2026-12-17: "320_NN talking -> aa, plus ih / oh where the lips allow, as Sword/Shield") The mouth
+        // measured as PokeSim's TrainerMotions.SwshFaceMap measures Sword/Shield's (the same lip bones: Upper / Lower Lip, L/R
+        // Upper / LowerLipA, L/R SideLip): each lip bone's point a centimetre off it, turned with it, in the head's space (a lip
+        // that only turns moves it); "aa" the upper and lower lips' points' gap over the rest's (the bind pose: the mouth shut)
+        // against the face's size, full at MouthFull of it; "ih" / "oh" that opening spread / narrowed by the corners' gap
+        // (WidthFull of the size: all spread; Sword/Shield's 2 : 1). Masters EX's eyes are painted, so no eye gap sizes the face: the
+        // corners' rest gap does (Sword/Shield's eye gap is 1.0-2.8 of it, median 1.67 over 64 bodies: too loose to convert by).
+        // An opening as wide as the mouth is a full "aa": the talking clips' widest is 0.41 / 0.60 / 0.86 of it (10% / median / 90%
+        // over 7,438 clips of 1,006 sets; Sword/Shield's talking loops' widest "aa" has a median of 0.45). Null: no head or lips,
+        // or the corners on one spot.
+        internal sealed class MouthShape
+        {
+            public const float MouthFull = 1f, WidthFull = 0.5f;
+            static readonly Vector3 Tip = new Vector3(0.01f, 0.01f, 0.01f);
+            static readonly string[] UpperLips = { "UpperLip", "LUpperLipA", "RUpperLipA" }, LowerLips = { "LowerLip", "LLowerLipA", "RLowerLipA" };
+            readonly ModelData _model;
+            readonly int[][] _upper, _lower; // each lip bone's chain: itself, its parent... up to the head's child
+            readonly int[] _left, _right;
+            readonly HashSet<string> _bones = new HashSet<string>(StringComparer.Ordinal);
+            public readonly float Opening0, Width0;
+
+            MouthShape(ModelData model, int[][] upper, int[][] lower, int[] left, int[] right)
+            {
+                _model = model; _upper = upper; _lower = lower; _left = left; _right = right;
+                foreach (var chain in upper.Concat(lower).Append(left).Append(right))
+                    foreach (int i in chain) _bones.Add(model.Nodes[i].Name);
+                (Opening0, Width0) = Measure(null, 0);
+            }
+
+            public static MouthShape Of(ModelData model)
+            {
+                int head = model.Nodes.FindIndex(n => n.Name == "Head");
+                if (head < 0) return null;
+                int[] Chain(string name)
+                {
+                    int i = model.Nodes.FindIndex(n => n.Name == name);
+                    var chain = new List<int>();
+                    while (i >= 0 && i != head) { chain.Add(i); i = model.Nodes[i].Parent; }
+                    return i == head && chain.Count > 0 ? chain.ToArray() : null;
+                }
+                var upper = UpperLips.Select(Chain).Where(c => c != null).ToArray();
+                var lower = LowerLips.Select(Chain).Where(c => c != null).ToArray();
+                int[] left = Chain("LSideLip"), right = Chain("RSideLip");
+                if (upper.Length == 0 || lower.Length == 0 || left == null || right == null) return null;
+                var shape = new MouthShape(model, upper, lower, left, right);
+                return shape.Width0 > 1e-4f ? shape : null;
+            }
+
+            // Whether the clip moves any bone the mouth is measured by.
+            public bool Moves(AnimationData clip) => clip.Tracks.Any(t => _bones.Contains(t.Bone));
+
+            public (float a, float i, float o) At(AnimationData clip, float frame)
+            {
+                var (opening, width) = Measure(clip, frame);
+                float a = Math.Max(0, Math.Min(1, (opening - Opening0) / (Width0 * MouthFull)));
+                float spread = (width - Width0) / (Width0 * WidthFull);
+                return (a, a * Math.Max(0, Math.Min(1, spread)), a * Math.Max(0, Math.Min(1, -spread)));
+            }
+
+            (float opening, float width) Measure(AnimationData clip, float frame)
+            {
+                Vector3 Point(int[] chain)
+                {
+                    var m = Matrix4x4.Identity;
+                    foreach (int i in chain) // (the bone first: a row vector's child-to-parent order)
+                    {
+                        var n = _model.Nodes[i];
+                        var track = clip?.Tracks.FirstOrDefault(t => t.Bone == n.Name);
+                        var s = track?.Scale != null && track.Scale.Values.Length > 0 ? SampleV(track.Scale, frame) : n.Scale;
+                        var r = track?.Rotation != null && track.Rotation.Values.Length > 0 ? Quaternion.Normalize(SampleQ(track.Rotation, frame)) : n.Rotation;
+                        var p = track?.Translation != null && track.Translation.Values.Length > 0 ? SampleV(track.Translation, frame) : n.Translation;
+                        m *= Matrix4x4.CreateScale(s) * Matrix4x4.CreateFromQuaternion(r) * Matrix4x4.CreateTranslation(p);
+                    }
+                    return Vector3.Transform(Tip, m);
+                }
+                Vector3 Mean(int[][] chains) { var sum = Vector3.Zero; foreach (var c in chains) sum += Point(c); return sum / chains.Length; }
+                return ((Mean(_upper) - Mean(_lower)).Length(), (Point(_left) - Point(_right)).Length());
+            }
         }
 
         // A held loop's channels: its source's last frame, as long as the loop.

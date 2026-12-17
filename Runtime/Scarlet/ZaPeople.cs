@@ -120,6 +120,24 @@ namespace PokeModelExporter.Scarlet
             ("08000_eyeblink01", "eye_close01"),
         };
 
+        // (faces2 2026-12-17) The face library every person's folder holds, the same ids meaning the same on every body: the
+        // whole faces face01-11 and the mouth layers face12-18 (held loops), the talking loops mouth01-04 (as talk01-04_loop:
+        // speak01_loop is the people's talking gesture a set is asked for). eye01-11 are left out: the same files as face01-11.
+        // In the set only (ExportSet): the body (ExportBody's scale helpers) is made from the battle clips as before.
+        public static readonly (string clip, string part)[] FaceParts =
+        {
+            ("08201_face01", "face01_loop"), ("08202_face02", "face02_loop"), ("08203_face03", "face03_loop"), ("08204_face04", "face04_loop"),
+            ("08205_face05", "face05_loop"), ("08206_face06", "face06_loop"), ("08207_face07", "face07_loop"), ("08208_face08", "face08_loop"),
+            ("08209_face09", "face09_loop"), ("08210_face10", "face10_loop"), ("08211_face11", "face11_loop"), ("08212_face12", "face12_loop"),
+            ("08213_face13", "face13_loop"), ("08214_face14", "face14_loop"), ("08215_face15", "face15_loop"), ("08216_face16", "face16_loop"),
+            ("08217_face17", "face17_loop"), ("08218_face18", "face18_loop"),
+            ("08101_mouth01", "talk01_loop"), ("08102_mouth02", "talk02_loop"), ("08103_mouth03", "talk03_loop"), ("08104_mouth04", "talk04_loop"),
+        };
+
+        // The set's own version (PokeSim's set stamp only, not the bodies'): bump when ExportSet's output changes and ExportBody's
+        // doesn't. 1 (faces2): the face loops and talking loops kept.
+        public const int SetVersion = 1;
+
         const string Stance = "01001_battlewait01_loop";
 
         public static bool HasBattleSet(Func<string, byte[]> readArchive, Source source) =>
@@ -295,7 +313,7 @@ namespace PokeModelExporter.Scarlet
                 if (read(file) == null) return null;
                 model = TrinityModelReader.Read(file, read, lod: -1); // (the skeleton and the materials: the eyes' rest)
             }
-            var clips = ReadClips(readArchive, source, model, result.Notes);
+            var clips = ReadClips(readArchive, source, model, result.Notes, faces: true);
             if (!clips.Any(c => c.Clip.Name.EndsWith("_battlewait01_loop", StringComparison.Ordinal))) return null;
             var eyes = EyeMaterials(model);
             foreach (var c in clips)
@@ -324,7 +342,7 @@ namespace PokeModelExporter.Scarlet
         }
 
         // The set's battle clips under PokeSim's names, a rival's two halves joined, with only the model's bones.
-        static List<ClipData> ReadClips(Func<string, byte[]> readArchive, Source source, ModelData model, List<string> notes)
+        static List<ClipData> ReadClips(Func<string, byte[]> readArchive, Source source, ModelData model, List<string> notes, bool faces = false)
         {
             var bones = new HashSet<string>(model.Nodes.Select(n => n.Name));
             var list = new List<ClipData>();
@@ -335,7 +353,7 @@ namespace PokeModelExporter.Scarlet
             if (ZaPresets.IsPreset(source.Model) && ZaPresets.RecipeOf(readArchive, source.Model, out _) is ZaPresets.Recipe recipe)
                 foreach (var (kind, folder, prefix) in recipe.Motions)
                     halves.Add((folder, kind == "face" ? prefix : source.Prefix));
-            foreach (var (clipName, part) in Parts)
+            foreach (var (clipName, part) in faces ? Parts.Concat(FaceParts) : Parts)
             {
                 string number = clipName.Substring(0, 5), name = $"{source.Name}_{number}_{part}";
                 var body = readArchive($"{source.Folder}/{source.Prefix}_{clipName}.tranm");
