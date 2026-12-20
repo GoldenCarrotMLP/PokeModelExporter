@@ -85,7 +85,9 @@ namespace PokeModelExporter.Sword
         // Adds to `sv` (an SV model with its clips loaded, before ScaleCompensation) what Sword/Shield has for it: the
         // signature moves `moves` names for its species, their clips and faces. `controller`: the SV model's (its face
         // layers and clip flags); null = no faces, no flags.
-        public static Result Apply(ModelData sv, SvAnimController controller, SwshPack pack, IEnumerable<SwshSignatures.Entry> moves, Action<string> log = null, IEnumerable<string> extraClips = null)
+        // shiny: the shiny SV model's: the clips' colour layers take the shiny model's palette (<model>_rare.gfbmdl; a player's
+        // report 2026-12-19: Shiny Rayquaza turned green during Dragon Ascent, its layers painted with the plain model's colours).
+        public static Result Apply(ModelData sv, SvAnimController controller, SwshPack pack, IEnumerable<SwshSignatures.Entry> moves, Action<string> log = null, IEnumerable<string> extraClips = null, bool shiny = false)
         {
             var result = new Result();
             if (pack?.Bones == null) return result;
@@ -115,7 +117,11 @@ namespace PokeModelExporter.Sword
             // (zs5) every carried clip's material tracks (SwshMaterialTracks), the marks' materials left to MarkTracks
             SwshMaterialTracks.Context mats = null;
             if (pack.ModelFile != null)
-                try { mats = result.Materials = SwshMaterialTracks.Prepare(sv, SwshModelReader.Read(pack.ModelFile, pack.Model), pack, same: false); }
+                try
+                {
+                    var modelFile = (shiny ? pack.ReadNamed(pack.Model + "_rare.gfbmdl") : null) ?? pack.ModelFile;
+                    mats = result.Materials = SwshMaterialTracks.Prepare(sv, SwshModelReader.Read(modelFile, pack.Model), pack, same: false);
+                }
                 catch (Exception e) { result.Notes.Add("material tracks left out: " + e.Message); }
             var markMaterials = marks?.Select(m => m.SwMaterial).ToList();
             foreach (var clipName in wanted)
@@ -705,7 +711,8 @@ namespace PokeModelExporter.Sword
         }
 
         // The hook for SvExporter.Options.Extend; null when Sword/Shield has nothing for it.
-        public System.Func<PokeModelExporter.Model.ModelData, PokeModelExporter.Scarlet.SvAnimController, System.Action<PokeModelExporter.Export.JsonWriter>> ExtendFor(int species, int form, int gender, System.Action<string> log = null, System.Collections.Generic.IEnumerable<string> extraClips = null)
+        // shiny: for the shiny model (its colour layers' palette: SwshImport.Apply).
+        public System.Func<PokeModelExporter.Model.ModelData, PokeModelExporter.Scarlet.SvAnimController, System.Action<PokeModelExporter.Export.JsonWriter>> ExtendFor(int species, int form, int gender, System.Action<string> log = null, System.Collections.Generic.IEnumerable<string> extraClips = null, bool shiny = false)
         {
             var moves = MovesOf(species, form);
             // (usg2) a form with an Ultra Sun/Moon signature and no Sword/Shield one (Necrozma Dusk Mane / Dawn Wings)
@@ -723,7 +730,7 @@ namespace PokeModelExporter.Sword
                 // (a species Sword/Shield doesn't have, given a clip-free signature by SwshSignatures' own table: Greninja's Water
                 // Shuriken) its "moves" alone
                 if (pack == null) return System.Linq.Enumerable.All(moves, e => e.Clips.Count == 0) ? ClipFreeWriter(moves) : null;
-                var result = SwshImport.Apply(model, controller, pack, moves, log, extraClips);
+                var result = SwshImport.Apply(model, controller, pack, moves, log, extraClips, shiny);
                 return result.WriteManifest;
             };
         }
