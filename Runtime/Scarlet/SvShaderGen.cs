@@ -43,6 +43,10 @@ namespace PokeModelExporter.Scarlet
         // (261 of 280 Sword/Shield emitters with custom shader 1 and blend 1); its standard ones don't (they leave alpha to
         // the blend state). FxSvParticles blends those premultiplied.
         public static bool Premultiplies(string key) => key != null && Premultiplying.Contains(key);
+        static readonly Dictionary<string, string> TextureRoles = new Dictionary<string, string>();
+        // (2026-12-21, browser fallback) What the shader made under this key does with each texture it reads
+        // (SvTextureRoles: "t0:colour+mask t2:colour+erode depth:soft"...): the browser's fallback draws by it. Null if none.
+        public static string Roles(string key) => key != null && TextureRoles.TryGetValue(key, out var r) ? r : null;
 
         // The shader key for an emitter (MD5 of its two programs), writing the shader the first time; null when the
         // emitter has no readable programs or something in them isn't supported.
@@ -93,6 +97,7 @@ namespace PokeModelExporter.Scarlet
                 Made[key] = null;
                 if (MovesItself(v.Code)) Moving.Add(key);
                 if (OutputsPremultiplied(f.Code)) Premultiplying.Add(key);
+                TextureRoles[key] = SvTextureRoles.Analyse(SvTextureRoles.FragmentFunction(f.Code) ?? f.Code).ToString();
                 // the key the program had before any translation rule (FxSvParticles' list of mistranslated programs
                 // names programs by it): legacy-keys.tsv beside the shaders, "<key before rules> TAB <key>"
                 if (WriteFiles && legacy != key) File.AppendAllText(Path.Combine(OutDir, "legacy-keys.tsv"), legacy + "\t" + key + "\n");

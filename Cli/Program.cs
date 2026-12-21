@@ -971,6 +971,21 @@ switch (rest[0])
         break;
     }
 
+    case "svroles": // svroles <dir of translated .shader files> [keys... | @list file] [--trace]: each program's texture roles (SvTextureRoles), tab-separated; --trace prints each lane's sources
+    {
+        bool trace = rest.Contains("--trace");
+        var keys = rest.Skip(2).Where(k => k != "--trace").SelectMany(k => k.StartsWith("@") ? File.ReadAllLines(k.Substring(1)) : new[] { k }).Where(k => k.Trim().Length > 0).Select(k => k.Trim()).ToList();
+        if (keys.Count == 0) keys = Directory.GetFiles(rest[1], "*.shader").Select(Path.GetFileNameWithoutExtension).ToList();
+        foreach (var key in keys)
+        {
+            string path = Path.Combine(rest[1], key + ".shader");
+            if (!File.Exists(path)) { Console.WriteLine($"{key}	missing"); continue; }
+            var f = SvTextureRoles.FragmentFunction(File.ReadAllText(path));
+            Console.WriteLine($"{key}	{(f == null ? "no fragment" : SvTextureRoles.Analyse(f, trace ? Console.Out : null).ToString())}");
+        }
+        break;
+    }
+
     case "shaderabi": // shaderabi <list file of .ptcl archive paths>: which slot each named input / sampler / uniform block takes, over every SV-custom variation
     {
         var seen = new SortedDictionary<string, SortedDictionary<int, int>>();

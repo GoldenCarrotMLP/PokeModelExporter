@@ -655,6 +655,8 @@ namespace PokeModelExporter.Scarlet
                 if (Swsh && SvShaderGen.Moves(svShader)) w.Name("svMoves").Value(true);
                 // Sword/Shield: its program outputs premultiplied colour (colour x alpha, alpha; custom shader 1's programs).
                 if (Swsh && SvShaderGen.Premultiplies(svShader)) w.Name("svPremul").Value(true);
+                // (2026-12-21) its program's texture roles, for the browser's fallback (Docs/browser-fallback-plan.md)
+                if (SvShaderGen.Roles(svShader) is string roles && roles.Length > 0) w.Name("svRoles").Value(roles);
                 // Its CSDP payload is the custom shader's reserved block (buffer 10: powers, edge colours... at 48 on).
                 if (e.AttributeData.TryGetValue("CSDP", out var block))
                 {
