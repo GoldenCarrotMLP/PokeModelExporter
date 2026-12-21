@@ -111,7 +111,10 @@ namespace PokeModelExporter.Formats
             long infoPtrs = BitConverter.ToInt64(file, 0x28);
             int brti = (int)BitConverter.ToInt64(file, (int)infoPtrs + 8 * index);
             uint format = BitConverter.ToUInt32(file, brti + 0x1C);
-            if ((format >> 8) != 0x1F) throw new NotSupportedException($"BNTX format layout 0x{format >> 8:X2}, not BC6H");
+            // (2026-12-21) + layout 0x15, R16G16B16A16 float, 8 bytes a texel and no blocks: a Scarlet/Violet Pokemon material's
+            // LocalSpecularProbe (FresnelEffect: pm1120_11_99_body_b_prb, a 128 cube with its mip chain; the alpha is dropped).
+            bool half = (format >> 8) == 0x15;
+            if ((format >> 8) != 0x1F && !half) throw new NotSupportedException($"BNTX format layout 0x{format >> 8:X2}, not BC6H or RGBA16F");
             bool signed = (format & 0xFF) != 0x0A;
             int tileMode = BitConverter.ToUInt16(file, brti + 0x12);
             int mips = Math.Max(1, (int)BitConverter.ToUInt16(file, brti + 0x16));
@@ -126,7 +129,7 @@ namespace PokeModelExporter.Formats
             for (int m = 0; m < mips; m++)
             {
                 int s = Math.Max(1, size >> m);
-                int blocks = (s + 3) / 4;
+                int blocks = half ? s : (s + 3) / 4, bytes = half ? 8 : 16;
                 int bh = blockHeightLog2;
                 while (bh > 0 && Pow2Ceil(blocks) <= (1 << bh) * 8 / 2) bh--;
                 long mipOff = BitConverter.ToInt64(file, (int)mipPtrs + 8 * m) - base0;
@@ -134,11 +137,27 @@ namespace PokeModelExporter.Formats
                 for (int f = 0; f < result[m].Length; f++)
                 {
                     int at = (int)(base0 + (long)f * layerStride + mipOff);
-                    var raw = tileMode == 1 ? Slice(file, at, blocks * blocks * 16) : Deswizzle(file, at, blocks, blocks, 16, 1 << bh);
-                    result[m][f] = Bc6h.Decode(raw, s, s, signed);
+                    var raw = tileMode == 1 ? Slice(file, at, blocks * blocks * bytes) : Deswizzle(file, at, blocks, blocks, bytes, 1 << bh);
+                    result[m][f] = half ? HalfRgb(raw, s * s) : Bc6h.Decode(raw, s, s, signed);
                 }
             }
             return result;
+        }
+
+        // RGBA16F texels as linear float RGB.
+        static float[] HalfRgb(byte[] raw, int texels)
+        {
+            var rgb = new float[texels * 3];
+            for (int i = 0; i < texels; i++)
+                for (int c = 0; c < 3; c++) rgb[3 * i + c] = HalfToFloat(BitConverter.ToUInt16(raw, 8 * i + 2 * c));
+            return rgb;
+        }
+
+        static float HalfToFloat(ushort h)
+        {
+            int sign = (h >> 15) & 1, exp = (h >> 10) & 0x1F, mant = h & 0x3FF;
+            double v = exp == 0 ? mant * Math.Pow(2, -24) : exp == 31 ? (mant == 0 ? double.PositiveInfinity : double.NaN) : (1 + mant / 1024.0) * Math.Pow(2, exp - 15);
+            return (float)(sign != 0 ? -v : v);
         }
 
         // (stages2, 2026-12-13) A block-compressed cube map's first mip as linear blocks, one array per face in the stored order (+x, -x,

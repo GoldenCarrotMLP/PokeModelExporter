@@ -41,7 +41,9 @@ namespace PokeModelExporter.Scarlet
         // body's skin tone is its BaseColor over a pale map, Lebanne's green hair). Off: ignored where there is a map, as before.
         // eyelidShadows (zfx1): a Legends Z-A eye's lid-shadow map (RequireEyelidShadowMap: EyelidShadowMaskMap) shipped as an engine
         // map, for PokeSim to darken the eye under the lid by BaseColorLayer6 there, and its iris depth (ParallaxMap) (Legends Z-A's people).
-        public static Result Bake(ModelData model, Func<string, byte[]> readTexture, bool engineMaps = false, bool unfoldAll = false, bool baseSize = false, bool highlightMaps = false, bool baseColor = false, bool eyelidShadows = false)
+        // fresnelMaps (2026-12-21): a FresnelEffect material's own inputs as engine maps (AddFresnelMaps), for an engine that draws
+        // the game's formula (PokeSim's SvFresnelEffect: Ogerpon's Tera mask shards).
+        public static Result Bake(ModelData model, Func<string, byte[]> readTexture, bool engineMaps = false, bool unfoldAll = false, bool baseSize = false, bool highlightMaps = false, bool baseColor = false, bool eyelidShadows = false, bool fresnelMaps = false)
         {
             var result = new Result();
             var decoded = new Dictionary<string, Bntx.Texture>();
@@ -144,6 +146,7 @@ namespace PokeModelExporter.Scarlet
                 // (z54) A move's effect model (Effect shader): its layer textures 1 / 2 as engine maps, for PokeSim's SvFxModel shader,
                 // which combines them as the game's program does (Withdraw's shell: two blur bands swept over it by its UV tracks).
                 if (!engineMaps && !baseSize && mat.Shader == "Effect") AddEffectLayers(mat, map, View, result);
+                if (fresnelMaps && mat.Shader == "FresnelEffect") AddFresnelMaps(mat, map, Load, readTexture, result);
                 if (unfoldAll)
                     foreach (var kv in mat.Textures)
                     {
@@ -154,6 +157,50 @@ namespace PokeModelExporter.Scarlet
             }
             return result;
         }
+
+        // A FresnelEffect material (Scarlet/Violet's crystals and gems) as its program reads it [the program of Ogerpon's Tera mask
+        // shards, read from a Violet GPU capture: PokeSim Docs/terastal-research.md]: every map at its own size, nothing unfolded
+        // (the program tiles BaseColorMap and NormalMap1 by UVScaleOffset itself and slides BaseColorMap by the view, its
+        // ParallaxUVIntensity), as engine maps "Fe<slot>"; and its LocalSpecularProbe, an RGBA16F cube, as "FeLocalSpecularProbe":
+        // the first mip's six faces side by side in the stored order (+x, -x, +y, -y, +z, -z), RGBM (rgb x alpha x the float
+        // "PokeSimProbeRange" = the probe's value). Read by an engine that asks for them; the glTF slots keep the bake.
+        static void AddFresnelMaps(MaterialData m, MaterialMapping map, Func<string, bool, Bntx.Texture> load, Func<string, byte[]> read, Result result)
+        {
+            void Add(string slot, bool normal = false)
+            {
+                if (!m.Textures.TryGetValue(slot, out var file)) return;
+                var t = load(file, normal);
+                if (t == null) return;
+                string key = "fe_" + file;
+                if (!result.Textures.ContainsKey(key)) result.Textures[key] = Png.Encode(t.Rgba, t.Width, t.Height);
+                map.Maps["Fe" + slot] = key;
+            }
+            Add("BaseColorMap"); Add("BaseColorMap1"); Add("NormalMap", true); Add("NormalMap1", true); Add("FresnelMaskMap"); Add("AOMap");
+            if (!m.Textures.TryGetValue("LocalSpecularProbe", out var probeFile) || !(read(probeFile) is byte[] bntx)) return;
+            float[][][] cube; int size;
+            try { cube = Bntx.ReadCubeFloat(bntx, 0, out size); }
+            catch (NotSupportedException) { return; }
+            if (cube.Length == 0 || cube[0].Length < 6) return;
+            float max = 0;
+            foreach (var face in cube[0]) foreach (float v in face) if (v > max && !float.IsInfinity(v)) max = v;
+            float range = Math.Max(1, (float)Math.Ceiling(max));
+            var strip = new byte[size * 6 * size * 4];
+            for (int f = 0; f < 6; f++)
+                for (int i = 0; i < size * size; i++)
+                {
+                    float r = Clean(cube[0][f][3 * i]), g = Clean(cube[0][f][3 * i + 1]), b = Clean(cube[0][f][3 * i + 2]);
+                    int a = Math.Min(255, Math.Max(1, (int)Math.Ceiling(Math.Max(r, Math.Max(g, b)) / range * 255)));
+                    float scale = 255f / (a / 255f * range);
+                    int at = 4 * ((i / size) * size * 6 + f * size + i % size);
+                    strip[at] = (byte)Math.Min(255, Math.Round(r * scale)); strip[at + 1] = (byte)Math.Min(255, Math.Round(g * scale));
+                    strip[at + 2] = (byte)Math.Min(255, Math.Round(b * scale)); strip[at + 3] = (byte)a;
+                }
+            string probeKey = "fe_" + probeFile + "_rgbm";
+            if (!result.Textures.ContainsKey(probeKey)) result.Textures[probeKey] = Png.Encode(strip, size * 6, size);
+            map.Maps["FeLocalSpecularProbe"] = probeKey;
+            m.Floats["PokeSimProbeRange"] = range;
+        }
+        static float Clean(float v) => float.IsNaN(v) || v < 0 ? 0 : float.IsInfinity(v) ? 0 : v;
 
         static void AddEffectLayers(MaterialData m, MaterialMapping map, Func<string, string, bool, (Bntx.Texture Tex, string Name)> view, Result result)
         {

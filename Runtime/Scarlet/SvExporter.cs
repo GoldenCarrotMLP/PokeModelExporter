@@ -233,7 +233,7 @@ namespace PokeModelExporter.Scarlet
             if (!props && EffectScaleCompensate) ScaleCompensation.Apply(model);
             BindRigidMeshes(model, jointRelative: props ? PropsJointRelative : RigidJointRelative);
             if (props) Props(model);
-            var baked = SvMaterialBaker.Bake(model, read, baseSize: props);
+            var baked = SvMaterialBaker.Bake(model, read, baseSize: props, fresnelMaps: true); // (fresnelMaps: a FresnelEffect material's own maps for the engine, beside its bake)
             // Effect materials without a colour texture (Guillotine's claws, Bind's rings: the game feeds them from
             // elsewhere) show their BaseColor instead of plain white.
             return GlbWriter.Write(model, baked.Textures, m =>

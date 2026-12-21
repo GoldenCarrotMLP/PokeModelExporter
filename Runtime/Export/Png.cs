@@ -8,7 +8,9 @@ namespace PokeModelExporter.Export
     // Minimal PNG encoder (8-bit RGBA, no filtering) using .NET's built-in deflate.
     public static class Png
     {
-        public static byte[] Encode(byte[] rgba, int width, int height)
+        // srgb: an sRGB chunk (rendering intent 0) after IHDR: the texture's colours are sRGB-encoded, as the game's texture
+        // format said (BNTX type 6); readers that decode by it (PokeSim's FxTextures) do, others ignore the chunk.
+        public static byte[] Encode(byte[] rgba, int width, int height, bool srgb = false)
         {
             using var o = new MemoryStream();
             o.Write(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A }, 0, 8);
@@ -19,6 +21,7 @@ namespace PokeModelExporter.Export
             ihdr[8] = 8;  // bit depth
             ihdr[9] = 6;  // RGBA
             Chunk(o, "IHDR", ihdr);
+            if (srgb) Chunk(o, "sRGB", new byte[] { 0 });
 
             // zlib stream: header, raw deflate of filter-byte-prefixed rows, Adler-32.
             using var z = new MemoryStream();

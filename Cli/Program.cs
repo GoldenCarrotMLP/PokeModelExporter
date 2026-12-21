@@ -1663,6 +1663,26 @@ switch (rest[0])
         break;
     }
 
+    case "texture-formats": // texture-formats <list file of .ptcl archive paths>: every texture's format and channel mapping, tab-separated (research: which are sRGB, type 6, and whose mapping crosses colour and alpha)
+    {
+        Console.WriteLine("file\ttexture\tsize\tformat\tsrgb\tchannels");
+        foreach (var path in File.ReadAllLines(rest[1]).Select(l => l.Trim()).Where(l => l.Length > 0))
+        {
+            var data = archive.Read(path);
+            if (data == null) { Console.Error.WriteLine("not found: " + path); continue; }
+            var ptcl = VfxbFile.Read(data);
+            if (ptcl.Bntx.Count == 0) continue;
+            var bntx = ptcl.Bntx.ToArray();
+            for (int i = 0; i < Bntx.Count(bntx); i++)
+            {
+                int brti = (int)BitConverter.ToInt64(bntx, (int)BitConverter.ToInt64(bntx, 0x28) + 8 * i);
+                uint format = BitConverter.ToUInt32(bntx, brti + 0x1C);
+                Console.WriteLine($"{path}\t{Bntx.Name(bntx, i)}\t{BitConverter.ToInt32(bntx, brti + 0x24)}x{BitConverter.ToInt32(bntx, brti + 0x28)}\t0x{format:X4}\t{((format & 0xFF) == 6 ? 1 : 0)}\t{bntx[brti + 0x58]},{bntx[brti + 0x59]},{bntx[brti + 0x5A]},{bntx[brti + 0x5B]}");
+            }
+        }
+        break;
+    }
+
     case "particle-textures": // particle-textures <ptcl path in the archive> <out dir>: the textures inside a particle file as PNG (reference only)
     {
         var ptcl = VfxbFile.Read(archive.Read(rest[1]));
@@ -1700,6 +1720,25 @@ switch (rest[0])
                     var tex = Bntx.Read(bntx, i);
                     File.WriteAllBytes(Path.Combine(rest[1], name + ".png"), Png.Encode(tex.Rgba, tex.Width, tex.Height));
                     Console.WriteLine($"{name}: {tex.Width}x{tex.Height} format 0x{tex.Format:X4}");
+                }
+                catch (NotSupportedException) when ((BitConverter.ToUInt32(bntx, (int)BitConverter.ToInt64(bntx, (int)BitConverter.ToInt64(bntx, 0x28) + 8 * i) + 0x1C) >> 8) == 0x15)
+                {
+                    // RGBA16F cube (a Pokemon material's LocalSpecularProbe): its first mip's six faces side by side, x / (1 + x) toned, and its range
+                    var cube = Bntx.ReadCubeFloat(bntx, i, out int size);
+                    var faces = cube[0];
+                    var strip = new byte[size * faces.Length * size * 4];
+                    float max = 0; double sum = 0;
+                    for (int f = 0; f < faces.Length; f++)
+                        for (int y = 0; y < size; y++)
+                            for (int x = 0; x < size; x++)
+                                for (int c = 0; c < 4; c++)
+                                {
+                                    float v = c < 3 ? faces[f][3 * (y * size + x) + c] : 1;
+                                    if (c < 3) { max = Math.Max(max, v); sum += v; }
+                                    strip[4 * (y * size * faces.Length + f * size + x) + c] = (byte)(c < 3 ? Math.Round(255 * Math.Pow(Math.Max(0, v) / (1 + Math.Max(0, v)), 1 / 2.2)) : 255);
+                                }
+                    File.WriteAllBytes(Path.Combine(rest[1], name + ".cube.png"), Png.Encode(strip, size * faces.Length, size));
+                    Console.WriteLine($"{name}: {size}x{size} RGBA16F cube, {faces.Length} faces, {cube.Length} mips, max {max:0.###}, mean {sum / (3.0 * size * size * faces.Length):0.###}");
                 }
                 catch (NotSupportedException)
                 {

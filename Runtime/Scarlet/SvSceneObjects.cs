@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using PokeModelExporter.Formats;
 
@@ -67,6 +68,35 @@ namespace PokeModelExporter.Scarlet
                 }
                 for (int i = 0; i < children.Length; i++)
                     if (children.Table(i).String(0) == "trinity_SceneObject") Walk(children.Table(i));
+            }
+            var entries = FbTable.Root(data).Vector(4);
+            for (int i = 0; i < entries.Length; i++) Walk(entries.Table(i));
+            return result;
+        }
+
+        // Object name -> its own scale (x, y, z): a trinity_SceneObject's payload field 1 is its transform, a table whose field 0
+        // is the scale as an inline vec3 [found on Ogerpon's Tera mask: effect/battle_ej/ej_11_mask/ej_11_mask_0.trsot's
+        // "crown11" holds (0.7, 0.7, 0.7), and Violet draws that model and its particles at 0.7 of the Pokemon's scale, GPU
+        // capture 2026-12-21]. Only the objects that have one other than (1, 1, 1).
+        public static Dictionary<string, (float X, float Y, float Z)> Scales(byte[] data)
+        {
+            var result = new Dictionary<string, (float, float, float)>();
+            void Walk(FbTable entry)
+            {
+                var children = entry.Vector(2);
+                if (entry.String(0) == "trinity_SceneObject")
+                {
+                    var payload = Payload(entry);
+                    string name = payload.IsNull ? null : payload.String(0);
+                    var transform = payload.IsNull ? default : payload.Table(1);
+                    int at = transform.IsNull ? 0 : transform.InlineStruct(0);
+                    if (name != null && at != 0 && at + 12 <= transform.Buffer.Length)
+                    {
+                        float x = BitConverter.ToSingle(transform.Buffer, at), y = BitConverter.ToSingle(transform.Buffer, at + 4), z = BitConverter.ToSingle(transform.Buffer, at + 8);
+                        if ((x != 1 || y != 1 || z != 1) && x > 0 && y > 0 && z > 0 && !result.ContainsKey(name)) result[name] = (x, y, z);
+                    }
+                }
+                for (int i = 0; i < children.Length; i++) Walk(children.Table(i));
             }
             var entries = FbTable.Root(data).Vector(4);
             for (int i = 0; i < entries.Length; i++) Walk(entries.Table(i));

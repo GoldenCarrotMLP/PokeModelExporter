@@ -396,7 +396,14 @@ public static class GameDataCommands
                 .SelectMany(n => new[] { $"effect/battle_ej/ej_{n}/ej_crown{n}.ptcl", $"effect/battle_ej/ej_{n}/ej_prism{n}.ptcl",
                     // The Tera hit sparkle (ej_hitpartsNN): the moves' TAKARA_EFF objects (PokeGem=AtkGem, PokeGemType=<type>) emit
                     // it on the target's eff_front01 at the hit, but no scene names it (the game's code picks it by the Tera type).
-                    $"effect/battle_ej/ej_hitparts/ej_hitparts{n}.ptcl" }).ToArray();
+                    $"effect/battle_ej/ej_hitparts/ej_hitparts{n}.ptcl" })
+                // Ogerpon's own set per mask (05 Rock, 09 Fire, 10 Water, 11 Grass: the game swaps it in for its type's), the one
+                // crown PokeSim shows (owner 2026-12-21: "only for it"): ej_crownNN_mask (the giant mask's crystal glow, on the
+                // mask model pokemon/data/pm1120/pm1120_1x_99's root_feeler), ej_partsNN_mask, ej_prismNN_mask, and the mask's
+                // entrance (ej_headpartsNN_mask: leaves, rings, the shock; ..._mask_eyes: its eyes flashing).
+                .Concat(new[] { "05", "09", "10", "11" }.SelectMany(n => new[] { $"effect/battle_ej/ej_{n}_mask/ej_crown{n}_mask.ptcl",
+                    $"effect/battle_ej/ej_{n}_mask/ej_parts{n}_mask.ptcl", $"effect/battle_ej/ej_{n}_mask/ej_prism{n}_mask.ptcl",
+                    $"effect/battle_ej/ej_headparts/ej_headparts{n}_mask.ptcl", $"effect/battle_ej/ej_headparts/ej_headparts{n}_mask_eyes.ptcl" })).ToArray();
             var teraTimeline = "demo/ej/ej_transform01/ej_transform01.trtml";
             bool wantTera = only.Count == 0 || only.Contains(Tera);
             if (wantTera) byMove[Tera] = new List<string> { teraTimeline };
@@ -564,6 +571,21 @@ public static class GameDataCommands
                 string file = Path.Combine(outDir, kv.Key == TeraDown ? "tera_down.json" : kv.Key == Picnic ? "picnic.json" : kv.Key == Mega ? "mega.json" : kv.Key == Rogue ? "rogue.json" : kv.Key == Raid ? "raid.json" : kv.Key == Tera ? "tera.json" : kv.Key == Evolution ? "evolution.json"
                     : kv.Key <= -2100 ? $"eb{-2100 - kv.Key:D3}.json" : kv.Key <= -2000 ? $"etb{-2000 - kv.Key:D3}.json"
                     : kv.Key <= -1000 ? $"ee{-1000 - kv.Key:D3}.json" : kv.Key < 0 ? $"es{-kv.Key:D3}.json" : $"{kv.Key:D4}.json");
+                // (2026-12-21) tera.json: the scale each of Ogerpon's mask scenes gives its crown object (the mask model and what
+                // rides it), as "sceneScale": {"crown11": 0.7, ...}: Violet draws them at that fraction of the Pokemon's scale.
+                if (kv.Key == Tera)
+                {
+                    var scales = new List<string>();
+                    foreach (var n in new[] { "05", "09", "10", "11" })
+                    {
+                        var scene = archive.Read($"effect/battle_ej/ej_{n}_mask/ej_{n}_mask_0.trsot");
+                        if (scene == null) continue;
+                        foreach (var s in SvSceneObjects.Scales(scene))
+                            scales.Add($"\"{s.Key}\":{s.Value.X.ToString("R", System.Globalization.CultureInfo.InvariantCulture)}");
+                    }
+                    int close = json.LastIndexOf('}');
+                    if (scales.Count > 0 && close > 0) json = json.Substring(0, close) + ",\"sceneScale\":{" + string.Join(",", scales) + "}" + json.Substring(close);
+                }
                 File.WriteAllText(file, json);
                 total += json.Length; files++; emitters += count;
             }
