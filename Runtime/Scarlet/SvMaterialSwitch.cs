@@ -108,14 +108,16 @@ namespace PokeModelExporter.Scarlet
         // The switch frame of a catalog entry: its form's place among the forms that share its model AND its material table
         // (Arceus 0-17 = forms 0-17; Minior's cores, forms 7-13 on pm0824_12_00, = frames 0-6: red ... violet; Squawkabilly
         // 0-3). Null when no other form shares them: a table of its own keeps the .trmtr's colours (Alcremie's per-sweet
-        // sets; Ogerpon's per-mask tables, whose frame 0 is the .trmtr anyway).
+        // sets). Except Ogerpon's: a table per mask, each with the four masks' paints of its cloak at frames 0-3 (Teal green,
+        // Wellspring blue, Hearthflame red, Cornerstone grey), the .trmtr of all four being Teal's: its form's own frame [Violet's
+        // GPU capture 2026-12-21: a Wellspring Ogerpon drawn with frame 1's paints, before and after Terastallizing].
         public static int? Frame(SvCatalog catalog, SvCatalog.Entry entry)
         {
             if (catalog == null || entry == null || string.IsNullOrEmpty(entry.MaterialTablePath)) return null;
             var forms = new SortedSet<int>();
             foreach (var e in catalog.Entries)
                 if (e.ModelPath == entry.ModelPath && e.MaterialTablePath == entry.MaterialTablePath) forms.Add(e.Form);
-            if (forms.Count < 2) return null;
+            if (forms.Count < 2) return entry.ModelPath.StartsWith("pm1120/", StringComparison.Ordinal) ? entry.Form : (int?)null;
             int i = 0;
             foreach (int f in forms) { if (f == entry.Form) return i; i++; }
             return null;
@@ -223,6 +225,19 @@ namespace PokeModelExporter.Scarlet
                 notes.Add("material switch not applied (" + e.GetType().Name + ")");
             }
             return notes;
+        }
+
+        // The clips' own keys of the parameters the table's switches set, taken out: the form's paint stands over them. Ogerpon's clips
+        // (four masks, one set of clips) key its cloak at Teal's green all along, which painted the other masks' cloaks green again.
+        public static int DropClipTracks(ModelData model, byte[] table, bool shiny)
+        {
+            var set = Pick(Read(table, out string error), shiny);
+            if (error != null || set == null) return 0;
+            var switched = new HashSet<(string, string)>();
+            foreach (var sw in set.Switches) if (Usable(sw)) foreach (var t in sw.Tracks) switched.Add((t.Material, t.Parameter));
+            int dropped = 0;
+            foreach (var clip in model.Animations) dropped += clip.MaterialTracks.RemoveAll(t => switched.Contains((t.Material, t.Parameter)));
+            return dropped;
         }
 
         // The mesh's own copy of a shared material (made on first use and pointed at by that mesh's submeshes).

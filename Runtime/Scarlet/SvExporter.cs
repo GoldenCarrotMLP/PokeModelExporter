@@ -124,9 +124,9 @@ namespace PokeModelExporter.Scarlet
             // Forms sharing one model and material table (Arceus's types, Minior's cores, Squawkabilly's plumages): the table's
             // switch at the form's frame (SvMaterialSwitch); everything else stays as the .trmtr made it.
             List<string> materialNotes = null;
+            byte[] table = null;
             if (SvMaterialSwitch.Frame(Catalog, entry) is int switchFrame)
             {
-                byte[] table = null;
                 try { table = Archive.Read(entry.DataRoot + entry.MaterialTablePath); } catch (Exception) { table = null; }
                 materialNotes = SvMaterialSwitch.Apply(model, table, options.Shiny, switchFrame);
             }
@@ -140,6 +140,8 @@ namespace PokeModelExporter.Scarlet
             // The face clips (eye01, mouth01) always come along: the face layer plays them over any body clip.
             if (options.Animations) LoadClips(model, read, options.Clips, options.MainClipSetOnly, controller?.Faces.Select(f => f.Clip), controller?.ClipAliases, options.OtherSetsMoving);
             if (options.Animations && options.Donor != null) BorrowClips(model, options.Donor, options.MainClipSetOnly);
+            if (table != null && SvMaterialSwitch.DropClipTracks(model, table, options.Shiny) is int dropped && dropped > 0)
+                materialNotes?.Add($"{dropped} clip tracks of the switched parameters left out");
             if (options.Donor?.Controller?.LookAt != null && controller?.LookAt != null) InheritLookAt(controller.LookAt, options.Donor.Controller.LookAt);
             if (options.Animations && options.MainClipSetOnly && model.Animations.Count > 0 && MainClipSet(model.Animations.Select(a => a.Name)) is char mainSet)
                 KeepLocatorSet(model, mainSet);
