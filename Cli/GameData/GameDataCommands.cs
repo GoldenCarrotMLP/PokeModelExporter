@@ -406,7 +406,13 @@ public static class GameDataCommands
                     $"effect/battle_ej/ej_headparts/ej_headparts{n}_mask.ptcl", $"effect/battle_ej/ej_headparts/ej_headparts{n}_mask_eyes.ptcl" })).ToArray();
             var teraTimeline = "demo/ej/ej_transform01/ej_transform01.trtml";
             bool wantTera = only.Count == 0 || only.Contains(Tera);
-            if (wantTera) byMove[Tera] = new List<string> { teraTimeline };
+            // (2026-12-21) Ogerpon's own version beside it, the variant "mask" (demo/ej/ej_transform01_mask: the same charge and
+            // throw, then its own front cameras c005 / c006 on the Pokemon's origin, the crystal breaking into the giant mask, its
+            // rear vines held back until 577, the appear bursts on the mask's waist, the finish at 642). Violet plays it for an
+            // Ogerpon Terastallizing into its mask's type [emulator session 20261221-103338: fs.csv reads the timeline, its
+            // cameras and ej_transform_start11_mask; sounds.csv PLAY_EJ_TRANSFORM01_MASK_*].
+            const string TeraMaskTimeline = "demo/ej/ej_transform01_mask/ej_transform01_mask.trtml";
+            if (wantTera) byMove[Tera] = new List<string> { teraTimeline, TeraMaskTimeline };
             // A Terastallized Pokemon fainting, as -3006 (tera_down.json): the timeline with its shared scene objects and every
             // type's (ej_transform_down00..17, 99: the body debris); the crown fade stays in the data but PokeSim doesn't play it.
             const int TeraDown = -3006;
@@ -540,11 +546,18 @@ public static class GameDataCommands
                     var start = new List<byte[]>();
                     foreach (var t in new[] { "" }.Concat(Enumerable.Range(0, 18).Select(i => i.ToString("D2"))).Append("99"))
                         if (archive.Read($"effect/battle_ej/ej_transform_start{t}/ej_transform_start{t}_0.trsot") is byte[] sot) start.Add(sot);
-                    extraScenes = new Dictionary<string, IReadOnlyList<byte[]>> { ["ej_transform01"] = start };
+                    // (the mask's: every shared and per-type object, plus the four masks' own: their appear bursts and camera)
+                    var maskStart = new List<byte[]>(start);
+                    foreach (var t in new[] { "05", "09", "10", "11" })
+                        if (archive.Read($"effect/battle_ej/ej_transform_start{t}_mask/ej_transform_start{t}_mask_0.trsot") is byte[] sot) maskStart.Add(sot);
+                    extraScenes = new Dictionary<string, IReadOnlyList<byte[]>> { ["ej_transform01"] = start, ["ej_transform01_mask"] = maskStart };
                     cameras = new Dictionary<string, TrinityAnimationReader.CameraClip>();
                     for (int c = 1; c <= 9; c++)
                         if (archive.Read($"demo/ej/ej_transform01/ej_transform01_cam_c{c:D3}.trcma") is byte[] cma)
                             cameras[$"ej_transform01_cam_c{c:D3}"] = TrinityAnimationReader.ReadCamera(cma);
+                    foreach (var cut in new[] { "c005", "c005_loop", "c006" })
+                        if (archive.Read($"demo/ej/ej_transform01_mask/ej_transform01_mask_cam_{cut}.trcma") is byte[] cma)
+                            cameras[$"ej_transform01_mask_cam_{cut}"] = TrinityAnimationReader.ReadCamera(cma);
                 }
                 if (kv.Key == TeraDown)
                 {

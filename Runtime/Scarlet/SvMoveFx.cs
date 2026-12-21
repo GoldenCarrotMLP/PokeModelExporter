@@ -204,6 +204,11 @@ namespace PokeModelExporter.Scarlet
             type == "Title/Battle/ChangeGem" || type == "Title/Battle/GemLightEnable" || type == "Title/Battle/GemSRT" ||
             type == "Title/Battle/CameraControlEnable"; // (GaugeDispAll, the HUD, is in 705 moves: the stage hides the HUD itself)
 
+        // Kept in Ogerpon's Terastal cinematic only (ej_transform01_mask): the moment its body becomes the mask's form (FormChange),
+        // the crown shown with it (SetGemObjectVisible) and the mask's own state (Animation/SetBool rearparts_hide_enabled: its
+        // rear vines held back, the clip loop02_loop that hides the fxgrass mesh, from 452 to 577).
+        static readonly HashSet<string> MaskCommands = new HashSet<string> { "Title/Battle/FormChange", "Title/Battle/SetGemObjectVisible", "Animation/SetBool" };
+
         // timelines: file stem ("ew0085", "ew0024_1") -> .trtml bytes; sceneObjects: stem -> .trsot bytes (may lack some);
         // readParticles: archive path -> bytes (null when missing).
         public static string Export(int move, IReadOnlyDictionary<string, byte[]> timelines, IReadOnlyDictionary<string, byte[]> sceneObjects,
@@ -249,6 +254,8 @@ namespace PokeModelExporter.Scarlet
                 // (Transform's start_charge / end_impact around the model swap).
                 foreach (var paths in objects.Values)
                     foreach (var path in paths) effects[System.IO.Path.GetFileNameWithoutExtension(path)] = path;
+                // (Ogerpon's Terastal cinematic, ej_transform01_mask: its form change, the crown shown and the mask's rear vines)
+                bool maskScene = kv.Key == "ej_transform01_mask";
                 w.BeginObject().Name("name").Value(kv.Key.Substring(stem.Length).TrimStart('_')).Name("frames").Value(timeline.Frames);
                 w.Name("objects").BeginArray();
                 foreach (var group in timeline.Groups)
@@ -263,7 +270,7 @@ namespace PokeModelExporter.Scarlet
                     }
                     if (!objects.ContainsKey(group.Object) && looseEffect?.Invoke(group.Object) is string loose)
                         objects[group.Object] = new List<string> { loose };
-                    var commands = group.Tracks.SelectMany(t => t.Commands).Where(c => Keep(c.Type)).OrderBy(c => c.Start).ToList();
+                    var commands = group.Tracks.SelectMany(t => t.Commands).Where(c => Keep(c.Type) || maskScene && MaskCommands.Contains(c.Type)).OrderBy(c => c.Start).ToList();
                     if (commands.Count == 0) continue;
                     w.BeginObject().Name("name").Value(group.Object);
                     var runtime = group.Conditions.Where(c => c.Value != "None" && Runtime.Contains(c.Key)).ToList();

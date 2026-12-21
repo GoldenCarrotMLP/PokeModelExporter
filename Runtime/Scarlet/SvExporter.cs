@@ -233,7 +233,11 @@ namespace PokeModelExporter.Scarlet
             if (!props && EffectScaleCompensate) ScaleCompensation.Apply(model);
             BindRigidMeshes(model, jointRelative: props ? PropsJointRelative : RigidJointRelative);
             if (props) Props(model);
-            var baked = SvMaterialBaker.Bake(model, read, baseSize: props, fresnelMaps: true); // (fresnelMaps: a FresnelEffect material's own maps for the engine, beside its bake)
+            // (2026-12-21) a part of a Pokemon that comes this way (Ogerpon's giant Tera masks, pokemon/data/pm1120/pm1120_1x_99) keeps its
+            // layered materials unbaked, as a Pokemon's body does (engineMaps, RawLayers): baked to 8 bits its leaves came out at
+            // (0.05, 0.29, 0.003) where the game's formula gives (0.23, 0.52, 0.04), and their glow was nearly gone.
+            bool pokemonPart = !props && modelPath.StartsWith("pokemon/data/", StringComparison.Ordinal);
+            var baked = SvMaterialBaker.Bake(model, read, baseSize: props, engineMaps: pokemonPart, fresnelMaps: true); // (fresnelMaps: a FresnelEffect material's own maps for the engine, beside its bake)
             // Effect materials without a colour texture (Guillotine's claws, Bind's rings: the game feeds them from
             // elsewhere) show their BaseColor instead of plain white.
             return GlbWriter.Write(model, baked.Textures, m =>
