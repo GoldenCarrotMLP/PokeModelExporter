@@ -15,6 +15,8 @@ using PokeModelExporter.Masters;
 //       converts: the skeleton with the clips under Scarlet/Violet's part names) and <actor>_channels.txt
 //   masters-deform <masters folder> <actor> | --all       (mtr4) the springs a body carries (the .deform read: chains, numbers, shapes)
 //   masters-ownfit <masters folder> <actor> | --all       (mtr6) PokeSim's own springs fitted to the actor's clips: a table
+//   masters-renewed <masters folder> --out <file>         the bodies MastersBackFaces changes, with the meshes it draws from the front alone
+//       (actor, tab, meshes): PokeSim's list of the bodies at MastersPeople.BackFacesVersion
 //   masters-lmd <file.lmd>                                an LMD's contents (bones, materials, meshes and their layouts, clips)
 //   masters-ktx <file.ktx> --out <file.png>               a texture decoded (ETC2 / EAC)
 // <masters folder>: the game's folder (holding Trainers/: the owner's "Masters EX", the server's "masters-ex"), or a games
@@ -132,6 +134,25 @@ static class MastersCommands
                     catch (Exception e) { Console.WriteLine($"{actor}	FAILED {e.Message}"); }
                 }
                 return 0;
+            }
+            case "masters-renewed":
+            {
+                var game = Open(plain[1]);
+                string file = Option("--out") ?? throw new ArgumentException("--out <file>");
+                var found = new SortedDictionary<string, string>(StringComparer.Ordinal);
+                int bodies = 0, failed = 0;
+                System.Threading.Tasks.Parallel.ForEach(game.Actors().Where(game.HasModel).ToList(), new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount / 2) }, actor =>
+                {
+                    try
+                    {
+                        string note = MastersPeople.ExportBody(game, actor).Notes.FirstOrDefault(n => n.StartsWith(MastersPeople.HidingNote, StringComparison.Ordinal));
+                        lock (found) { bodies++; if (note != null) found[actor] = note.Substring(MastersPeople.HidingNote.Length); }
+                    }
+                    catch (Exception e) { lock (found) failed++; Console.WriteLine($"{actor}\tFAILED {e.Message}"); }
+                });
+                File.WriteAllLines(file, found.Select(f => f.Key + "\t" + f.Value));
+                Console.WriteLine($"{found.Count} of {bodies} bodies ({failed} failed): {file}");
+                return failed == 0 ? 0 : 1;
             }
             case "masters-layers":
             {

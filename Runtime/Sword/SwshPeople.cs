@@ -440,15 +440,20 @@ namespace PokeModelExporter.Sword
             return faces;
         }
 
-        // A face material's _ST (scale x, y, offset x, y) for its translation and base: the game samples the atlas at
-        // (uv - translate) x scale + base; a mirrored axis is baked as two copies (SwshMaterials), so its scale is halved
+        // A face material's _ST (scale x, y, offset x, y; v up) for its translation and base: the game samples the atlas at
+        // (uv - translate) x scale, then steps `base` along: across to the right, and DOWN the sheet (its rows are counted from the
+        // top: ColorBaseV 0.25 is the second row). A mirrored axis is baked as two copies (SwshMaterials), so its scale is halved
         // (as SwshModelExport.FaceTracks).
+        // (2026-12-24, a player's report: "Oleana has no pupils") The row was stepped up instead, off the top of the sheet and round
+        // to its last row, empty on most: Oleana's rage, Leon's defeat, Hop's wince, Opal's fright stood with blank white eyes. Every
+        // one of the 65 people read has its second expression drawn in the second row (pinpoint pupils, eyes with no light in them,
+        // sparkling ones): of the 42 rows their clips step to, 22 were empty stepping up, none stepping down.
         static Vector4 ST(SwshModelReader.Material m, float tu, float tv, float bu, float bv)
         {
             var (wu, wv) = SwshMaterials.WrapOf(m, "Col0Tex");
             float su = m.Value("ColorUVScaleU", 1), sv = m.Value("ColorUVScaleV", 1);
             float ku = wu == 2 ? 0.5f : 1, kv = wv == 2 ? 0.5f : 1;
-            return new Vector4(su * ku, sv * kv, (bu - tu * su) * ku, (bv - tv * sv) * kv);
+            return new Vector4(su * ku, sv * kv, (bu - tu * su) * ku, (-bv - tv * sv) * kv);
         }
 
         static Vector4 RestST(SwshModelReader.Material m) =>
@@ -530,10 +535,11 @@ namespace PokeModelExporter.Sword
         }
 
         // (faces1, PokeSim owner 2026-12-17: "the blank-white shock eye cells count as surprised") Which cells of each eye atlas show no
-        // iris: an eye material's colour atlas sampled as the game samples it, at (uv - translation) x scale + base (v up; image row
-        // 1 - v), over the middle of the eye's own UVs (its outline left out); its ink, how far each texel is from white (alpha
-        // weighed), against the rest cell's. Under Blankness of it the cell is blank: Leon's, Bede's and Opal's shocked white eyes,
-        // the Poke Kid's laugh. Other cells (half-closed irises, glances) keep their ink. Cells are measured once each.
+        // iris: an eye material's colour atlas sampled as the game samples it (ST: the base's row counted down the sheet), over the
+        // middle of the eye's own UVs (its outline left out); its ink, how far each texel is from white (alpha weighed), against the
+        // rest cell's. Under Blankness of it the cell is blank. Cells are measured once each. (2026-12-24: with the rows read the right
+        // way down none of the 65 people read shows one: Leon's, Bede's, Opal's and the Poke Kid's "white eyes" were the empty rows
+        // they never step to.)
         internal sealed class BlankEyes
         {
             const float Blankness = 0.25f, Middle = 0.6f, LeastInk = 0.02f;
@@ -584,7 +590,7 @@ namespace PokeModelExporter.Sword
                             for (int x = 0; x < Grid; x++)
                             {
                                 float u = cu - hu + 2 * hu * (x + 0.5f) / Grid, v = cv - hv + 2 * hv * (y + 0.5f) / Grid;
-                                float au = Fold((u - tu) * su + baseU, wu), av = Fold((v - tv) * sv + baseV, wv);
+                                float au = Fold((u - tu) * su + baseU, wu), av = Fold((v - tv) * sv - baseV, wv);
                                 int px = Math.Min(tex.Width - 1, Math.Max(0, (int)(au * tex.Width))), py = Math.Min(tex.Height - 1, Math.Max(0, (int)((1 - av) * tex.Height)));
                                 int at = (py * tex.Width + px) * 4;
                                 int least = Math.Min(tex.Rgba[at], Math.Min(tex.Rgba[at + 1], tex.Rgba[at + 2]));

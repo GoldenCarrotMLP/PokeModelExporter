@@ -178,6 +178,7 @@ namespace PokeModelExporter.Sword
             foreach (var a in atlases) foreach (var name in a.Materials) grids[name] = (a.Columns, a.Rows);
             var baked = SwshMaterials.Bake(read, pack, faceMaterials, result.Notes, layerOnBlank: true, faceLayers: dialect?.FaceLayers ?? false, faceGrids: grids,
                 toon: dialect == null || dialect.Game == "sword-shield", // (toon2: Sword/Shield's own models; Let's Go keeps its look)
+                flames: read.Materials.Any(m => m.Shader == "PokeFireCoreShader1") ? SwshFlames.Loop.Of(pack) : null,
                 irisUnder: true); // (faceblink: Sword/Shield's eyes drawn over their iris, Let's Go's design; Let's Go bakes every face layer anyway)
             result.Glb = GlbWriter.Write(model, baked.Textures, m => baked.Mappings[m.Name], null);
             var (modelHeight, battleHeight) = pack.BattleSize;
@@ -366,8 +367,8 @@ namespace PokeModelExporter.Sword
         }
 
         public static Result Bake(SwshModelReader.Result model, SwshPack pack, HashSet<string> faceMaterials, List<string> notes, bool layerOnBlank = false, bool faceLayers = false,
-            IReadOnlyDictionary<string, (int Columns, int Rows)> faceGrids = null, bool toon = false, bool irisUnder = false) =>
-            Bake(model, file => pack.ReadNamed(file + ".bntx"), faceMaterials, notes, layerOnBlank, faceLayers, faceGrids, toon, irisUnder);
+            IReadOnlyDictionary<string, (int Columns, int Rows)> faceGrids = null, bool toon = false, bool irisUnder = false, SwshFlames.Loop flames = null) =>
+            Bake(model, file => pack.ReadNamed(file + ".bntx"), faceMaterials, notes, layerOnBlank, faceLayers, faceGrids, toon, irisUnder, flames);
 
         // readTexture: a texture's .bntx by its name (the material's file name), null when missing (scene models: their
         // folder's files, SwshEffectModel).
@@ -400,7 +401,7 @@ namespace PokeModelExporter.Sword
         // Kingler's eyes looked shut at rest and "opened" on each blink, whose cells are drawn opaque. The materials with
         // SwitchPriority off keep their bake (their layers sit over an opaque colour, or what they show isn't read yet).
         public static Result Bake(SwshModelReader.Result model, Func<string, byte[]> readTexture, HashSet<string> faceMaterials, List<string> notes, bool layerOnBlank = false, bool faceLayers = false,
-            IReadOnlyDictionary<string, (int Columns, int Rows)> faceGrids = null, bool toon = false, bool irisUnder = false)
+            IReadOnlyDictionary<string, (int Columns, int Rows)> faceGrids = null, bool toon = false, bool irisUnder = false, SwshFlames.Loop flames = null)
         {
             var result = new Result();
             var decoded = new Dictionary<string, Bntx.Texture>();
@@ -411,6 +412,13 @@ namespace PokeModelExporter.Sword
                 var bytes = readTexture(file);
                 try { return decoded[file] = bytes != null ? Bntx.Read(bytes) : null; }
                 catch (Exception e) { notes.Add($"texture {file}: {e.Message}"); return decoded[file] = null; }
+            }
+
+            string Keep(string file)
+            {
+                if (!(Load(file) is Bntx.Texture t)) return null;
+                if (!result.Textures.ContainsKey(file)) result.Textures[file] = Png.Encode(t.Rgba, t.Width, t.Height);
+                return file;
             }
 
             for (int mi = 0; mi < model.Materials.Count; mi++)
@@ -440,6 +448,8 @@ namespace PokeModelExporter.Sword
                 data.Shader = "Standard"; // (PokeSim/SvPokemon's lit path: SvMaterials)
                 data.ShaderOptions["SwshShader"] = m.Shader ?? "";
                 if (toon) Toon(m, data, map, Load, result);
+                // (2026-12-24) a flame: its own numbers and textures (SwshFlames), no colour map
+                if (toon && SwshFlames.Write(m, data, map, Keep, flames)) { result.Mappings[m.Name] = map; continue; }
                 if (colFile != null) data.Textures["BaseColorMap"] = colFile;
 
                 // Transparency and culling.

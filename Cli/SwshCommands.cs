@@ -7,6 +7,7 @@
 //   swsh-skel <pmNNNN_FF.gfpak> --clips <part,part> --out <file.glb>   the SwSh skeleton alone with its clips (no mesh)
 //   swsh-signatures <sword-shield folder> [--out <file.json>]          the signature-move index (SwshSignatures)
 //   swsh-import <sword-shield folder> <dex> [form] [--clips a,b] --out <dir>   the SV model as the game converts it, with SwSh's extras
+//   swsh-materials <sword-shield folder> <dex> [form] [--gmax] [--like part]   a model's materials as its file has them
 //   swsh-mat / swsh-events / swsh-face <pak> [clip parts]              material tracks, events, the face atlases and openness
 
 using System;
@@ -189,6 +190,26 @@ static class SwshCommands
             Console.WriteLine($"{result.Model.Meshes.Count} meshes, {result.Model.Nodes.Count} nodes, {result.Model.Animations.Count} clips ({string.Join(", ", result.Model.Animations.Select(a => a.Name))}); {result.Glb.Length / 1024} KB in {watch.ElapsedMilliseconds} ms -> {dir}");
             return 0;
         }
+        if (rest[0] == "swsh-materials") // swsh-materials <sword-shield folder> <dex> [form] [--gmax] [--like <part of a name>]: a Sword/Shield model's materials as its file has them: shader, textures (sampler, file, wrap), flags, values, colours, static parameters
+        {
+            using var game = SwshGame.TryOpen(rest[1], oodlePath) ?? throw new InvalidOperationException("no Sword/Shield files in " + rest[1]);
+            int dex = int.Parse(rest[2]), form = rest.Count > 3 && int.TryParse(rest[3], out int ff) ? ff : 0;
+            var entry = (rest.Contains("--gmax") ? game.FindGmax(dex, form, 0) : game.Find(dex, form, 0)) ?? throw new InvalidOperationException("not in the catalog");
+            var raw = game.OpenPack(entry);
+            var read = SwshModelReader.Read(raw.ReadNamed(raw.Model + ".gfbmdl") ?? raw.ModelFile, raw.Model);
+            string like = rest.Contains("--like") ? rest[rest.IndexOf("--like") + 1] : "";
+            string N(float v) => v.ToString("0.####", System.Globalization.CultureInfo.InvariantCulture);
+            foreach (var m in read.Materials.Where(m => m.Name.Contains(like)))
+            {
+                Console.WriteLine($"== {m.Name}: {m.Shader}, blend {m.Blend}, cull {m.Cull}, pass {m.Pass}, depth write {m.DepthWrite}");
+                foreach (var t in m.Textures) Console.WriteLine($"   tex {t.Key} = {t.Value.File} (wrap {t.Value.WrapU}, {t.Value.WrapV})");
+                Console.WriteLine("   flags " + string.Join(", ", m.Flags.Where(f => f.Value).Select(f => f.Key)) + " | off: " + string.Join(", ", m.Flags.Where(f => !f.Value).Select(f => f.Key)));
+                Console.WriteLine("   values " + string.Join(", ", m.Values.Select(v => $"{v.Key} {N(v.Value)}")));
+                Console.WriteLine("   colours " + string.Join(", ", m.Colors.Select(c => $"{c.Key} ({N(c.Value.X)}, {N(c.Value.Y)}, {N(c.Value.Z)})")));
+                Console.WriteLine("   static " + string.Join(", ", m.Static.Select(v => $"{v.Key} {N(v.Value)}")));
+            }
+            return 0;
+        }
         if (rest[0] == "swsh-import") // swsh-import <sword-shield folder> <dex> [form] --out <dir>: the SV model as the game converts it, with Sword/Shield's extras
         {
             using var source = SwshSource.TryOpen(rest[1], oodlePath) ?? throw new InvalidOperationException("no Sword/Shield files in " + rest[1]);
@@ -334,6 +355,21 @@ static class SwshCommands
                 }
                 return 0;
             }
+            case "swsh-program": // swsh-program <pak> <material, e.g. FireCoreA>: its vertex and fragment programs' NV assembly text and what their inputs, samplers and constants are called, as the .bnsh files keep them (research)
+                foreach (var file in new[] { rest[2] + ".bnsh_vsh", rest[2] + ".bnsh_fsh" })
+                {
+                    var bytes = SwshPack.Open(File.ReadAllBytes(rest[1]), pack.Model, oodle).ReadNamed(file);
+                    if (bytes == null) { Console.WriteLine($"no {file}"); continue; }
+                    string all = System.Text.Encoding.ASCII.GetString(bytes);
+                    for (int at = all.IndexOf("!!NV", StringComparison.Ordinal); at >= 0; at = all.IndexOf("!!NV", at + 4, StringComparison.Ordinal))
+                    {
+                        int end = all.IndexOf('\0', at);
+                        Console.WriteLine($"== {file}\n{all.Substring(at, (end < 0 ? all.Length : end) - at)}");
+                    }
+                    var names = System.Text.RegularExpressions.Regex.Matches(all, "[A-Za-z_][A-Za-z0-9_\\.\\[\\]]{3,60}(?=\\0)").Cast<System.Text.RegularExpressions.Match>().Select(m => m.Value).Distinct();
+                    Console.WriteLine("names: " + string.Join(" ", names));
+                }
+                return 0;
             case "swsh-mat": // swsh-mat <pak> [clip parts]: each clip's material and visibility tracks, value changes by frame
                 foreach (var kv in pack.Clips)
                 {
@@ -350,7 +386,7 @@ static class SwshCommands
                             for (int i = 0; i < k.Values.Length; i++)
                                 if (i == 0 || Math.Abs(k.Values[i] - k.Values[i - 1]) > 1e-5f) changes.Add($"{k.Times[i]}:{k.Values[i]:0.####}");
                             if (changes.Count == 1 && !rest.Contains("--all")) continue;
-                            Console.WriteLine($"    {m.Material,-16} {m.Kind,-6} {m.Name}.{axis} ({k.Values.Length} keys): {string.Join(" ", changes.Take(60))}");
+                            Console.WriteLine($"    {m.Material,-16} {m.Kind,-6} {m.Name}.{axis} ({k.Values.Length} keys): {string.Join(" ", rest.Contains("--all") ? changes : changes.Take(60))}");
                         }
                     foreach (var v in vis)
                         Console.WriteLine($"    vis {v.Mesh}: {(v.Fixed.HasValue ? v.Fixed.ToString() : string.Join(" ", Enumerable.Range(0, v.Keys.Times.Length).Select(i => v.Keys.Times[i] + ":" + (v.Keys.Values[i] ? 1 : 0))))}");

@@ -44,6 +44,10 @@ namespace PokeModelExporter.Masters
         // Version): a change to ExportSet alone re-converts the sets, not every body. (1, faces2: the face slots 310_uv_02-10 / 20 as
         // faceNN_loop, the talking clips 320_NN as talkNN_loop, and every clip's "masters:faceNN" flags.)
         public const int SetVersion = 1;
+        // (2026-12-24) The bodies MastersBackFaces changed stand this much above Version, and they alone (PokeSim's MastersTrainerTable.
+        // Renewed names them, the CLI's masters-renewed lists them): a new Version makes every player fetch every trainer again. When
+        // Version next moves, that list may go if Version moves by more than this.
+        public const int BackFacesVersion = 1; // (1: no more black noses)
         public const int Version = 8; // (8, face1: the face atlas's glance cells, 310_uv_11-14, with the way each moves the pupils, in the root extras "pokesimGaze".) (7, faceblink: each texture unit's UV scale, UvScaleU / V: a face's light mask is one atlas cell. 6, toon2: the rim family's values. 5, mtr8: the materials' own back-face culling. 2, mtr3: the face material's FaceST extras; ExportSet. 3, mtr4: the springs, "mastersDynamics". 4, mtr6: PokeSim's own springs fitted to the clips, "mastersOwnSprings")
 
         public sealed class Body
@@ -288,21 +292,23 @@ namespace PokeModelExporter.Masters
         // goes where the game's doesn't, and one-sided it would show holes. Decided by geometry: another vertex within 1 mm
         // with an opposite normal (dot < -0.5) for at least 30 % of the mesh's vertices (and 8). Such a mesh's material, when
         // the game culls it, is given to it as a double-sided copy ("<name>_2s"); the face material is never copied (its
-        // cells are found by name).
+        // cells are found by name). Nor does a mesh keep the other side where that side would hide what the game shows there: the
+        // outline shell round a nose, a coat over its lining (MastersBackFaces, found by looking at the body from all round;
+        // owner 2026-12-24: "Why does N has black nose?").
         public const float LayerDistance = 0.001f, LayerShare = 0.3f;
 
         static void KeepOneLayersTwoSided(Lmd lmd, ModelData model, Dictionary<string, MaterialMapping> mappings, string face, List<string> notes)
         {
             var meshes = lmd.Meshes.Where(m => m.Positions != null && m.Indices != null).ToList();
             if (meshes.Count != model.Meshes.Count) return; // (BuildMeshes keeps exactly these, in order)
-            var layered = OtherSide(meshes);
+            var frontOnly = FrontOnly(lmd, meshes, model.Meshes.Select(x => x.SubMeshes.Count == 0 || x.SubMeshes[0].Material == null || !mappings.TryGetValue(x.SubMeshes[0].Material, out var own) || own.DoubleSided).ToList(), face, out var hiding);
             int copies = 0, oneSided = 0;
             for (int i = 0; i < model.Meshes.Count; i++)
                 foreach (var sub in model.Meshes[i].SubMeshes)
                 {
                     string m = sub.Material;
                     if (m == null || !mappings.TryGetValue(m, out var map) || map.DoubleSided) continue;
-                    if (layered[i] || m == face) { oneSided++; continue; }
+                    if (frontOnly[i]) { oneSided++; continue; }
                     string copy = m + "_2s";
                     if (!mappings.ContainsKey(copy))
                     {
@@ -328,6 +334,23 @@ namespace PokeModelExporter.Masters
                     sub.Material = copy;
                 }
             notes.Add($"culling: {oneSided} mesh parts one-sided as the game draws them (their other side is geometry), {model.Meshes.Count(x => x.SubMeshes.Any(s => s.Material != null && s.Material.EndsWith("_2s", StringComparison.Ordinal)))} kept double-sided ({copies} material copies)");
+            if (hiding.Count > 0) notes.Add(HidingNote + string.Join(", ", hiding.Select(i => meshes[i].Id ?? meshes[i].Node)));
+        }
+
+        // (the note of a body MastersBackFaces changes: BackFacesVersion)
+        public const string HidingNote = "culling: one-sided because their backs hid what the game shows there: ";
+
+        // Per mesh: whether it is drawn from its front alone, as the game draws it: its other side is geometry (OtherSide), it is the face, or
+        // its backs would hide what the game shows there (MastersBackFaces: hiding names those). bothSides: the game doesn't cull it.
+        public static bool[] FrontOnly(Lmd lmd, List<Lmd.Mesh> meshes, List<bool> bothSides, string face, out List<int> hiding)
+        {
+            var frontOnly = OtherSide(meshes);
+            for (int i = 0; i < meshes.Count; i++) frontOnly[i] |= meshes[i].Material != null && meshes[i].Material == face;
+            var seen = MastersBackFaces.Look(lmd, meshes, Enumerable.Range(0, meshes.Count).Select(i =>
+                bothSides[i] ? MastersBackFaces.Side.Both : frontOnly[i] ? MastersBackFaces.Side.Front : MastersBackFaces.Side.Added).ToList());
+            hiding = Enumerable.Range(0, meshes.Count).Where(i => !bothSides[i] && !frontOnly[i] && seen[i].FrontOnly).ToList();
+            foreach (int i in hiding) frontOnly[i] = true;
+            return frontOnly;
         }
 
         // Per mesh: whether its other side is geometry (another vertex, in it or another mesh, within LayerDistance with an
