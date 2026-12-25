@@ -654,8 +654,9 @@ namespace PokeModelExporter.Formats
                 {
                     PatternType = r.U8(), Scroll = r.U8() != 0, Rotate = r.U8() != 0, Scale = r.U8() != 0,
                     Repeat = r.U8(), InvertRandomU = r.U8() != 0, InvertRandomV = r.U8() != 0, PatternLoopRandom = r.U8() != 0,
+                    UvSet = r.U8(),
                 };
-                r.Skip(8);
+                r.Skip(7);
             }
             r.Skip(0x40);
             e.ParsedSize = r.Pos - start;
@@ -716,6 +717,7 @@ namespace PokeModelExporter.Formats
     public struct VfxbTextureAnim
     {
         public byte PatternType, Repeat; // repeat: 0 1x1, 1 2x1, 2 1x2, 3 2x2 (quarter textures + mirror wrap = whole shapes)
+        public byte UvSet; // which of the mesh's two texture coordinate pairs this texture is laid by (1: the second, often round the middle instead of flat)
         public bool Scroll, Rotate, Scale, InvertRandomU, InvertRandomV, PatternLoopRandom;
     }
 }

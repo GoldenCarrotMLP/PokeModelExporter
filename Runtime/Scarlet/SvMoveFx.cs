@@ -244,11 +244,13 @@ namespace PokeModelExporter.Scarlet
                 var timeline = SvMoveTimeline.Read(kv.Value);
                 var objects = sceneObjects.TryGetValue(kv.Key, out var sot) ? SvSceneObjects.Read(sot) : new Dictionary<string, List<string>>();
                 var models = sot != null ? SvSceneObjects.Models(sot) : new Dictionary<string, string>();
+                var nested = sot != null ? SvSceneObjects.NestedObjects(sot) : new Dictionary<string, SvSceneObjects.Nested>();
                 if (extraScenes != null && extraScenes.TryGetValue(kv.Key, out var more))
                     foreach (var extra in more)
                     {
                         foreach (var o in SvSceneObjects.Read(extra)) if (!objects.ContainsKey(o.Key)) objects[o.Key] = o.Value;
                         foreach (var m in SvSceneObjects.Models(extra)) if (!models.ContainsKey(m.Key)) models[m.Key] = m.Value;
+                        foreach (var n in SvSceneObjects.NestedObjects(extra)) if (!nested.ContainsKey(n.Key)) nested[n.Key] = n.Value;
                     }
                 // Every effect of the scene, also those no timeline object plays: the game starts some from code
                 // (Transform's start_charge / end_impact around the model swap).
@@ -256,7 +258,7 @@ namespace PokeModelExporter.Scarlet
                     foreach (var path in paths) effects[System.IO.Path.GetFileNameWithoutExtension(path)] = path;
                 // (Ogerpon's Terastal cinematic, ej_transform01_mask: its form change, the crown shown and the mask's rear vines)
                 bool maskScene = kv.Key == "ej_transform01_mask";
-                w.BeginObject().Name("name").Value(kv.Key.Substring(stem.Length).TrimStart('_')).Name("frames").Value(timeline.Frames);
+                w.BeginObject().Name("name").Value(kv.Key == "ej_transform02" ? "others" : kv.Key.Substring(stem.Length).TrimStart('_')).Name("frames").Value(timeline.Frames);
                 w.Name("objects").BeginArray();
                 foreach (var group in timeline.Groups)
                 {
@@ -292,6 +294,16 @@ namespace PokeModelExporter.Scarlet
                         w.EndArray();
                     }
                     if (models.TryGetValue(group.Object, out var model)) w.Name("model").Value(model); // effect model (.trmdl)
+                    // Its place is the scene's alone (no command gives it one): on the object it's inside of, the Tera Orb's light on its jewel.
+                    if (nested.TryGetValue(group.Object, out var on) && !commands.Any(c => c.Type == "GameObject/SetTranslation" || c.Type == "GameObject/AttachTransform"))
+                    {
+                        w.Name("under").BeginObject().Name("object").Value(on.In);
+                        if (!string.IsNullOrEmpty(on.Node)) w.Name("node").Value(on.Node);
+                        Floats(w, "scale", new[] { on.Scale.X, on.Scale.Y, on.Scale.Z });
+                        Floats(w, "turn", new[] { Degrees(on.Turn.X), Degrees(on.Turn.Y), Degrees(on.Turn.Z) });
+                        Floats(w, "at", new[] { on.At.X, on.At.Y, on.At.Z });
+                        w.EndObject();
+                    }
                     w.Name("commands").BeginArray();
                     foreach (var c in commands)
                     {
@@ -347,6 +359,8 @@ namespace PokeModelExporter.Scarlet
             w.EndObject().EndObject();
             return w.ToString();
         }
+
+        static float Degrees(float radians) => (float)(radians * 180 / Math.PI);
 
         static void Track(JsonWriter w, string name, float[] times, IEnumerable<float[]> values)
         {
@@ -806,6 +820,8 @@ namespace PokeModelExporter.Scarlet
                     }
                 }
                 if (anim.Repeat != 0) w.Name("repeat").Value(anim.Repeat);
+                // (2026-12-24: 955 textures of 462 emitters, a third of them Tera Blast's: a disc's rays came out as upright bars without it)
+                if (!Swsh && anim.UvSet != 0) w.Name("uvSet").Value(anim.UvSet);
                 // The texture's UV animation switches (scroll, rotate, scale): with any of them on, the game compiles
                 // the emitter's shader with the full UV transform and uses every value (Whirlwind's windroll scrolls
                 // with only "scale" on); with all three off it compiles the static path (the plain quad corner times

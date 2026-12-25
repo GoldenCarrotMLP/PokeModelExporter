@@ -52,6 +52,39 @@ namespace PokeModelExporter.Scarlet
             public Keys<Vector3> Translation, Unknown2, Unknown3;
             public Keys<Quaternion> Rotation;
             public Keys<float> ClipStart, ClipEnd, Fov, Unknown4;
+
+            // The same path with only the keys it needs, linear between them (as PokeSim's FxCameraClip.Sample reads it): within half a
+            // millimetre, a fiftieth of a degree, and of the lens a hundredth.
+            public CameraClip Thinned() => new CameraClip
+            {
+                Name = Name, FrameCount = FrameCount, FramesPerSecond = FramesPerSecond,
+                Translation = Thin(Translation, (a, b, u, v) => Vector3.Distance(Vector3.Lerp(a, b, u), v) < 0.0005f),
+                Rotation = Thin(Rotation, (a, b, u, v) => 1 - Math.Abs(Quaternion.Dot(Quaternion.Lerp(a, b, u), Quaternion.Normalize(v))) < 1.5e-8f),
+                Fov = Thin(Fov, (a, b, u, v) => Math.Abs(a + (b - a) * u - v) < 0.00017f),
+            };
+
+            static Keys<T> Thin<T>(Keys<T> keys, Func<T, T, float, T, bool> near)
+            {
+                if (keys == null || keys.Values.Length < 3) return keys;
+                bool Holds(int a, int b)
+                {
+                    for (int i = a + 1; i < b; i++)
+                        if (!near(keys.Values[a], keys.Values[b], (keys.Times[i] - keys.Times[a]) / (keys.Times[b] - keys.Times[a]), keys.Values[i])) return false;
+                    return true;
+                }
+                var times = new List<float> { keys.Times[0] };
+                var values = new List<T> { keys.Values[0] };
+                int last = keys.Values.Length - 1;
+                for (int at = 0; at < last;)
+                {
+                    int to = at + 1;
+                    while (to < last && Holds(at, to + 1)) to++;
+                    times.Add(keys.Times[to]);
+                    values.Add(keys.Values[to]);
+                    at = to;
+                }
+                return new Keys<T> { Times = times.ToArray(), Values = values.ToArray() };
+            }
         }
 
         public static CameraClip ReadCamera(byte[] data)

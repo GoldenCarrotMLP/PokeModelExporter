@@ -202,6 +202,15 @@ namespace PokeModelExporter.Scarlet
             if (!props) TrinityModelReader.ReadIntParameters(file, read, model); // (z54: the Effect shader's texture ops, for PokeSim's SvFxModel)
             var tracr = read(model.Name + ".tracr") ?? read(model.Name + "_base.tracr");
             var clips = tracr != null ? TrinityAnimationReader.ClipNamesFromResource(tracr) : new List<string>();
+            // (2026-12-24) An object of a scene in demo/ (a raid's catch: the point its ball turns on, ej_raid_hokaku01's cmn_loc) has its clips
+            // in the scene's own list, <scene>_anmcfg, maybe with other objects': those that move a bone it has.
+            bool ofScene = false;
+            if (clips.Count == 0 && folder.StartsWith("demo/", StringComparison.Ordinal)
+                && read(folder.TrimEnd('/').Substring(folder.TrimEnd('/').LastIndexOf('/') + 1) + "_anmcfg.tracr") is byte[] scene)
+            {
+                clips = TrinityAnimationReader.ClipNamesFromResource(scene);
+                ofScene = clips.Count > 0;
+            }
             if (clips.Count == 0 && read(model.Name + ".tranm") != null) clips.Add(model.Name + ".tranm");
             // Objects (chara/model_ob/ob0204_monsterball: the Poke Balls) keep their clips in the matching
             // chara/motion_ob/ folder (ob0204_00_00930_onceaction01_c.tranm: the ball opening).
@@ -227,6 +236,7 @@ namespace PokeModelExporter.Scarlet
                 // the model still.
                 try { anim = TrinityAnimationReader.Read(data, clip); }
                 catch (Exception) { continue; }
+                if (ofScene && !anim.Tracks.Exists(t => t.Bone != "origin" && model.Nodes.Exists(n => n.Name == t.Bone))) continue;
                 var tracm = readClip(Path.ChangeExtension(clipFile, ".tracm"));
                 if (tracm != null) TrinityCurveReader.Read(tracm, anim);
                 model.Animations.Add(anim);

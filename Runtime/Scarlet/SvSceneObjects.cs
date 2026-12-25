@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Numerics;
 using PokeModelExporter.Formats;
 
 namespace PokeModelExporter.Scarlet
@@ -101,6 +102,49 @@ namespace PokeModelExporter.Scarlet
             var entries = FbTable.Root(data).Vector(4);
             for (int i = 0; i < entries.Length; i++) Walk(entries.Table(i));
             return result;
+        }
+
+        // An object inside another one (not the scene itself): on that one, or on its model's bone (payload field 4), with its own scale, turn
+        // (radians) and place there [ej_transform_start_0.trsot: "Tball_core" in "Tball" on "jewelparts", 0.14 of its size, turned (0, 90, 90),
+        // 1 cm down; Violet's Orb shines from inside, ours had that light in the middle of the field, seven times the size].
+        public sealed class Nested
+        {
+            public string In, Node;
+            public Vector3 Scale = Vector3.One, Turn, At;
+        }
+
+        public static Dictionary<string, Nested> NestedObjects(byte[] data)
+        {
+            var result = new Dictionary<string, Nested>();
+            void Walk(FbTable entry, string inside, int depth)
+            {
+                string name = inside;
+                if (entry.String(0) == "trinity_SceneObject" && Payload(entry) is FbTable payload && !payload.IsNull && payload.String(0) is string own)
+                {
+                    name = own;
+                    if (depth > 1 && !result.ContainsKey(own))
+                    {
+                        var nested = new Nested { In = inside, Node = payload.String(4) };
+                        var transform = payload.Table(1);
+                        if (Place(transform, 0) is Vector3 scale) nested.Scale = scale;
+                        if (Place(transform, 1) is Vector3 turn) nested.Turn = turn;
+                        if (Place(transform, 2) is Vector3 at) nested.At = at;
+                        result[own] = nested;
+                    }
+                }
+                var children = entry.Vector(2);
+                for (int i = 0; i < children.Length; i++) Walk(children.Table(i), name, depth + 1);
+            }
+            var entries = FbTable.Root(data).Vector(4);
+            for (int i = 0; i < entries.Length; i++) Walk(entries.Table(i), null, 0);
+            return result;
+        }
+
+        static Vector3? Place(FbTable transform, int field)
+        {
+            int at = transform.IsNull ? 0 : transform.InlineStruct(field);
+            if (at == 0 || at + 12 > transform.Buffer.Length) return null;
+            return new Vector3(BitConverter.ToSingle(transform.Buffer, at), BitConverter.ToSingle(transform.Buffer, at + 4), BitConverter.ToSingle(transform.Buffer, at + 8));
         }
 
         // Debug view: every entry as "type: strings in its payload", indented by depth.

@@ -412,7 +412,11 @@ public static class GameDataCommands
             // Ogerpon Terastallizing into its mask's type [emulator session 20261221-103338: fs.csv reads the timeline, its
             // cameras and ej_transform_start11_mask; sounds.csv PLAY_EJ_TRANSFORM01_MASK_*].
             const string TeraMaskTimeline = "demo/ej/ej_transform01_mask/ej_transform01_mask.trtml";
-            if (wantTera) byMove[Tera] = new List<string> { teraTimeline, TeraMaskTimeline };
+            // (2026-12-24) Another trainer's version, the variant "others" (demo/ej/ej_transform02): the Tera Orb charged and thrown in that
+            // trainer's own way, in two shots of their own (ej_tr<person>_<look>_transform02_cam_c001 / _c002, on the trainer with its turn),
+            // then the player's own cuts c003 / c004. 35 people of the game have them.
+            const string TeraOthersTimeline = "demo/ej/ej_transform02/ej_transform02.trtml";
+            if (wantTera) byMove[Tera] = new List<string> { teraTimeline, TeraOthersTimeline, TeraMaskTimeline };
             // A Terastallized Pokemon fainting, as -3006 (tera_down.json): the timeline with its shared scene objects and every
             // type's (ej_transform_down00..17, 99: the body debris); the crown fade stays in the data but PokeSim doesn't play it.
             const int TeraDown = -3006;
@@ -550,7 +554,7 @@ public static class GameDataCommands
                     var maskStart = new List<byte[]>(start);
                     foreach (var t in new[] { "05", "09", "10", "11" })
                         if (archive.Read($"effect/battle_ej/ej_transform_start{t}_mask/ej_transform_start{t}_mask_0.trsot") is byte[] sot) maskStart.Add(sot);
-                    extraScenes = new Dictionary<string, IReadOnlyList<byte[]>> { ["ej_transform01"] = start, ["ej_transform01_mask"] = maskStart };
+                    extraScenes = new Dictionary<string, IReadOnlyList<byte[]>> { ["ej_transform01"] = start, ["ej_transform01_mask"] = maskStart, ["ej_transform02"] = start };
                     cameras = new Dictionary<string, TrinityAnimationReader.CameraClip>();
                     for (int c = 1; c <= 9; c++)
                         if (archive.Read($"demo/ej/ej_transform01/ej_transform01_cam_c{c:D3}.trcma") is byte[] cma)
@@ -558,6 +562,10 @@ public static class GameDataCommands
                     foreach (var cut in new[] { "c005", "c005_loop", "c006" })
                         if (archive.Read($"demo/ej/ej_transform01_mask/ej_transform01_mask_cam_{cut}.trcma") is byte[] cma)
                             cameras[$"ej_transform01_mask_cam_{cut}"] = TrinityAnimationReader.ReadCamera(cma);
+                    // (each trainer's two shots, with the keys their curves need: one a frame, 70 clips would be 2 MB)
+                    foreach (var path in File.ReadLines(rest[h + 1]).Select(l => l.Substring(l.IndexOf(' ') + 1).Trim())
+                        .Where(p => p.StartsWith("demo/ej/ej_transform02/ej_tr", StringComparison.Ordinal) && p.EndsWith(".trcma", StringComparison.Ordinal)))
+                        if (archive.Read(path) is byte[] cma) cameras[Path.GetFileNameWithoutExtension(path)] = TrinityAnimationReader.ReadCamera(cma).Thinned();
                 }
                 if (kv.Key == TeraDown)
                 {

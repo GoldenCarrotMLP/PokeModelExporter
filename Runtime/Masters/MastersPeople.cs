@@ -597,6 +597,7 @@ namespace PokeModelExporter.Masters
             var seq = game.ReadSequence(seqPath);
             var data = seq.Body != null ? game.Read(seq.Body) : null;
             if (data == null) { notes.Add($"motion {clip}: {seqPath} names no clip in the files ({seq.Body ?? "none"})"); return null; }
+            if (!Lmd.IsLmd(data)) { notes.Add($"motion {clip}: {seq.Body} is damaged"); return null; }
             var lmd = Lmd.Read(data);
             var source = lmd.Clips.FirstOrDefault();
             if (source == null || source.Duration <= 0) { notes.Add($"motion {clip}: {seq.Body} holds no clip"); return null; }
@@ -791,6 +792,7 @@ namespace PokeModelExporter.Masters
         {
             var bytes = lmdPath != null ? game.Read(lmdPath) : null;
             if (bytes == null) { notes.Add($"{name}: {lmdPath ?? "no clip"} not in the files"); return null; }
+            if (!Lmd.IsLmd(bytes)) { notes.Add($"{name}: {lmdPath} is damaged"); return null; } // (one of 33,091 in the owner's dump: it cost the whole set)
             var source = Lmd.Read(bytes).Clips.FirstOrDefault();
             if (source == null || source.Duration <= 0) { notes.Add($"{name}: {lmdPath} holds no clip"); return null; }
             float fps = source.Fps > 0 ? source.Fps : 30, toFrames = source.Duration * fps;
@@ -882,7 +884,7 @@ namespace PokeModelExporter.Masters
             seq ??= game.ReadSequence(animseqPath);
             string path = seq.Face ?? (seq.Body != null && seq.Body.Contains("_310_uv_") ? seq.Body : null);
             var bytes = path != null ? game.Read(path) : null;
-            if (bytes == null) return null;
+            if (bytes == null || !Lmd.IsLmd(bytes)) return null;
             var clip = Lmd.Read(bytes).Clips.FirstOrDefault();
             var track = clip?.Tracks.FirstOrDefault(t => t.Target == "uv0");
             if (track?.Translation == null || clip.Duration <= 0) return null;
