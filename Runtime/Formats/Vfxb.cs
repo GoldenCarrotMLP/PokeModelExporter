@@ -467,7 +467,8 @@ namespace PokeModelExporter.Formats
         public float MomentumRandom;
         public ulong PrimitiveId, PrimitiveExId;
         public uint RandomSeed;
-        public float[] EmitDistance = new float[5];
+        public float[] EmitDistance = new float[4]; // emission by distance: unit, min, max, margin
+        public int EmitLimit = 100; // ... and the most of its particles alive at once (100 unless the artists set another)
         public int VolumePrimitiveEmitType; public ulong VolumePrimitiveId = ulong.MaxValue;
 
         // Combiner
@@ -580,7 +581,7 @@ namespace PokeModelExporter.Formats
             // research fork, 2026-11-18). As floats they came out as denormals (a few e-45), i.e. 0.
             e.Rate = r.F32(); e.RateRandom = r.I32(); e.Interval = r.I32(); e.IntervalRandom = r.I32();
             e.PositionRandom = r.F32(); e.EmissionGravityScale = r.F32(); e.EmissionGravityDir = r.Floats(3);
-            e.EmitDistance = r.Floats(5); // emit by distance: (unit, max a frame, min, margin, particle limit as an int?) - read for research
+            e.EmitDistance = r.Floats(4); e.EmitLimit = r.I32();
 
             // Shape
             // 0x838 volume type, 0x839 a random sweep start, 0x83a the arc type, 0x83e the axis a sphere's cap opens about

@@ -615,6 +615,10 @@ namespace PokeModelExporter.Scarlet
             // max 0.04) 0.8 a frame, each by its PARENT PARTICLE's travel. By time they were a tunnel of rings and thin streams.
             // (z88: Scarlet/Violet's emitters too; the default since GameData 61.)
             if (e.EmitByDistance) Floats(w, "emitByDistance", new[] { e.EmitDistance[0], e.EmitDistance[1], e.EmitDistance[2], e.EmitDistance[3] });
+            // (2026-12-25) The size of such an emitter's particle pool: a birth beyond it takes the oldest one's place [Violet's frames of
+            // Spicy Extract, limit 3: its big balls are gone at full size two or three game frames after their birth]. 100 is the default and
+            // left out; 144 of 406 emitters by distance (212 of the files our effects come from) have their own, from 2 to 5000.
+            if (e.EmitByDistance && e.EmitLimit != 100) w.Name("emitLimit").Value(e.EmitLimit);
             if (e.XZDiffusion != 0) w.Name("xzSpeed").Raw(N(e.XZDiffusion));
             if (!Swsh && e.RandomSeed != 0) w.Name("svSeed").Value((long)e.RandomSeed); // (z79: Scarlet/Violet's crown fields)
             // The emitter's fixed random seed (0 = a new one each play): two emitters with the same seed draw the same
